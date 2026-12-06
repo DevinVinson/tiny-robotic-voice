@@ -1,8 +1,8 @@
 {
-  "model": "kal16",
-  "preset": "tiny",
-  "speed": 1.1,
-  "pitch_semitones": 4,
-  "expression": 0.7,
-  "gain_db": -1
+  "model": "slt",
+  "preset": "warm",
+  "speed": 1.0,
+  "pitch_semitones": 0,
+  "expression": 1.15,
+  "gain_db": 0
 }

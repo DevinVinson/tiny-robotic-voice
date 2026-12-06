@@ -18,7 +18,7 @@ bool known_property(std::string_view key) {
 }
 
 bool model(const std::string& name) {
-    return name == "kal16" || name == "rms";
+    return name == "slt" || name == "rms" || name == "kal16";
 }
 
 bool number(yyjson_val* object, const char* key, std::optional<double>& output,
@@ -46,6 +46,12 @@ bool preset(const std::string& name, VoiceSettings& settings) {
         settings.speed = 1.0;
         settings.pitch_semitones = 0.0;
         settings.expression = 1.0;
+        settings.gain_db = 0.0;
+    } else if (name == "warm") {
+        settings.preset = "warm";
+        settings.speed = 0.98;
+        settings.pitch_semitones = -0.5;
+        settings.expression = 1.15;
         settings.gain_db = 0.0;
     } else if (name == "tiny") {
         settings.preset = "tiny";
@@ -80,11 +86,11 @@ bool VoiceSettingsPatch::empty() const {
 bool apply_voice_settings_patch(VoiceSettings& settings, const VoiceSettingsPatch& patch,
                                 std::string& error) {
     if (patch.preset && !preset(*patch.preset, settings)) {
-        error = "Unknown voice preset. Expected default, tiny, deep, or flat.";
+        error = "Unknown voice preset. Expected default, warm, tiny, deep, or flat.";
         return false;
     }
     if (patch.model && !model(*patch.model)) {
-        error = "Unknown voice model. Expected kal16 or rms.";
+        error = "Unknown voice model. Expected slt, rms, or kal16.";
         return false;
     }
     if (patch.model) settings.model = *patch.model;

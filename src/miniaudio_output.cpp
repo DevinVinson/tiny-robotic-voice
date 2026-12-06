@@ -27,6 +27,9 @@ struct MiniaudioOutput::Impl {
     std::size_t current_frame = 0;
     std::size_t queued_frames = 0;
     std::size_t maximum_frames = 0;
+    int16_t last_sample = 0;
+    std::size_t fade_out_remaining = 0;
+    std::size_t fade_out_total = 0;
     std::atomic<std::uint64_t> valid_generation{0};
     std::atomic<bool> stopping{false};
     bool initialized = false;
@@ -45,6 +48,18 @@ struct MiniaudioOutput::Impl {
 
         std::size_t written = 0;
         const auto valid = self->valid_generation.load(std::memory_order_acquire);
+
+        // If an interrupt happened mid-waveform, smoothly ramp down over ~4 ms to prevent clicks.
+        while (written < frame_count && self->fade_out_remaining > 0 && self->fade_out_total > 0) {
+            const double gain = static_cast<double>(self->fade_out_remaining) /
+                                static_cast<double>(self->fade_out_total);
+            destination[written++] = static_cast<int16_t>(self->last_sample * gain);
+            --self->fade_out_remaining;
+            if (self->fade_out_remaining == 0) {
+                self->last_sample = 0;
+            }
+        }
+
         while (written < frame_count) {
             if (self->has_current && self->current.generation != valid) {
                 const auto remaining = self->current.audio.frame_count() - self->current_frame;
@@ -63,6 +78,7 @@ struct MiniaudioOutput::Impl {
                 }
             }
             if (!self->has_current) {
+                self->last_sample = 0;
                 break;
             }
 
@@ -71,6 +87,9 @@ struct MiniaudioOutput::Impl {
             std::memcpy(destination + written,
                         self->current.audio.samples.data() + self->current_frame,
                         count * sizeof(int16_t));
+            if (count > 0) {
+                self->last_sample = destination[written + count - 1];
+            }
             written += count;
             self->current_frame += count;
             self->queued_frames -= std::min(self->queued_frames, count);
@@ -154,6 +173,11 @@ void MiniaudioOutput::set_valid_generation(std::uint64_t generation) {
 
 void MiniaudioOutput::interrupt() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->has_current && impl_->last_sample != 0 && impl_->initialized) {
+        impl_->fade_out_total =
+            std::max<std::size_t>(16, static_cast<std::size_t>(impl_->device.sampleRate) / 250);
+        impl_->fade_out_remaining = impl_->fade_out_total;
+    }
     impl_->queue.clear();
     impl_->current = {};
     impl_->has_current = false;

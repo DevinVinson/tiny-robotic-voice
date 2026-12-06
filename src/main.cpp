@@ -50,8 +50,8 @@ void print_usage() {
               << "  trv say [voice options] <text>\n"
               << "  trv stream [voice options]\n\n"
               << "Voice options:\n"
-              << "  --model kal16|rms\n"
-              << "  --preset default|tiny|deep|flat\n"
+              << "  --model slt|rms|kal16\n"
+              << "  --preset default|warm|tiny|deep|flat\n"
               << "  --speed 0.6..1.8\n"
               << "  --pitch-semitones -12..12\n"
               << "  --expression 0..2\n"
@@ -211,20 +211,20 @@ int doctor(bool structured) {
                           << std::endl;
             } else {
                 std::cout << "Tiny Robotic Voice\nPlatform: macOS arm64\n"
-                          << "Speech engine: Flite\nDefault model: kal16 (cmu_us_kal16)\n"
-                          << "Available models: kal16 (diphone), rms (ClusterGen)\n"
+                          << "Speech engine: Flite (prosody + tone DSP)\nDefault model: slt (cmu_us_slt)\n"
+                          << "Available models: slt (ClusterGen), rms (ClusterGen), kal16 (diphone)\n"
                           << "Status: unsupported\nReason: " << error << '\n';
             }
             return kExitAudioUnavailable;
         }
         audio.stop();
         if (structured) {
-            std::cout << R"({"type":"doctor","status":"supported","supported":true,"platform":"macOS arm64","speech_engine":"Flite","default_model":"kal16","available_models":["kal16","rms"],"audio_backend":"Core Audio","output_device":"available"})"
+            std::cout << R"({"type":"doctor","status":"supported","supported":true,"platform":"macOS arm64","speech_engine":"Flite","default_model":"slt","available_models":["slt","rms","kal16"],"audio_backend":"Core Audio","output_device":"available"})"
                       << std::endl;
         } else {
             std::cout << "Tiny Robotic Voice\nPlatform: macOS arm64\n"
-                      << "Speech engine: Flite\nDefault model: kal16 (cmu_us_kal16)\n"
-                      << "Available models: kal16 (diphone), rms (ClusterGen)\n"
+                      << "Speech engine: Flite (prosody + tone DSP)\nDefault model: slt (cmu_us_slt)\n"
+                      << "Available models: slt (ClusterGen), rms (ClusterGen), kal16 (diphone)\n"
                       << "Audio backend: Core Audio\nOutput device: available\nStatus: ready\n";
         }
         return 0;

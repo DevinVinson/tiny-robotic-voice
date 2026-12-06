@@ -54,6 +54,7 @@
 #include "cst_hrg.h"
 #include "cst_utt_utils.h"
 #include "cst_audio.h"
+#include "cst_math.h"
 
 CST_VAL_REGISTER_TYPE(cg_db,cst_cg_db)
 
@@ -158,10 +159,15 @@ void delete_cg_db(cst_cg_db *db)
     cst_free((void *)db);
 }
 
+static void cg_scale_and_mask_F0(cst_utterance *utt,
+                                 cst_cg_db *cg_db,
+                                 cst_track *param_track);
+
 /* */
 cst_utterance *cg_synth(cst_utterance *utt)
 {
     cst_cg_db *cg_db;
+    cst_track *param_track;
     cg_db = val_cg_db(utt_feat_val(utt,"cg_db"));
 
     cg_make_hmmstates(utt);
@@ -170,6 +176,19 @@ cst_utterance *cg_synth(cst_utterance *utt)
     if (cg_db->spamf0)
     {
 	cst_spamf0(utt);
+	/* TRV modification: apply F0 mean/stddev scaling and voicing mask after
+	   spamf0 so f0_shift, int_f0_target_stddev, and local_f0_* work on
+	   spamf0 voices (such as cmu_us_rms). */
+	param_track = val_track(utt_feat_val(utt,"param_track"));
+	cg_scale_and_mask_F0(utt,cg_db,param_track);
+    }
+    /* TRV modification: allow a caller-registered utterance hook to shape the
+       5 ms F0/parameter contour smoothly before MLSA resynthesis. */
+    if (feat_present(utt->features,"cg_post_f0_hook_func"))
+    {
+	const cst_val *hook = utt_feat_val(utt,"cg_post_f0_hook_func");
+	if (hook)
+	    (*val_uttfunc(hook))(utt);
     }
     cg_resynth(utt);
 
@@ -445,42 +464,25 @@ static void cg_smooth_F0_naive(cst_track *param_track)
 }
 #endif
 
-static void cg_smooth_F0(cst_utterance *utt,
-                         cst_cg_db *cg_db,
-                         cst_track *param_track)
+static void cg_scale_and_mask_F0(cst_utterance *utt,
+                                 cst_cg_db *cg_db,
+                                 cst_track *param_track)
 {
-    /* Smooth F0 and mark unvoice frames as 0.0 */
+    /* Scale F0 around target mean/stddev and mark unvoiced frames as 0.0 */
     cst_item *mcep;
     int i;
     float base_mean, base_stddev;
-
-    /* cg_smooth_F0_naive(param_track); */
-    
-    cg_F0_interpolate_spline(utt,param_track);
 
     base_mean = get_param_float(utt->features,"int_f0_target_mean", cg_db->f0_mean);
     base_mean *= get_param_float(utt->features,"f0_shift", 1.0);
     base_stddev =
         get_param_float(utt->features,"int_f0_target_stddev", cg_db->f0_stddev);
-#if 0
-    FILE *ftt; int ii, awbi;
-    ftt = cst_fopen("awb.f0",CST_OPEN_WRITE);
-    printf("awb_debug saving F0\n");
-    for (ii=0; ii<param_track->num_frames; ii++)
-    {
-        for (awbi=0; awbi<param_track->num_channels; awbi++)
-            cst_fprintf(ftt,"%f ",param_track->frames[ii][awbi]);
-        cst_fprintf(ftt,"\n");
-        /* cst_fprintf(ftt,"%f %f\n",param_track->frames[ii][0],
-           param_track->frames[ii][param_track->num_channels-2]); */
-    }
-    cst_fclose(ftt);
-#endif
 
     for (i=0,mcep=utt_rel_head(utt,"mcep"); mcep; i++,mcep=item_next(mcep))
     {
         if (voiced_frame(mcep))
         {
+            float f0 = param_track->frames[i][0];
             float mean = base_mean;
             float stddev = base_stddev;
             float local_f0_mean =
@@ -500,9 +502,15 @@ static void cg_smooth_F0(cst_utterance *utt,
                 /* feature_float returns 0 by default, shifted to allow 0 to be passed. */
                 stddev = local_f0_range - 1.0;
             }
+            /* TRV modification: spamf0 can leave untouched voiced frames in log-F0
+               or 0; guard those safely before z-score rescaling. */
+            if (f0 <= 0.0)
+                f0 = cg_db->f0_mean;
+            else if (f0 < 20.0)
+                f0 = expf(f0);
             /* scale the F0 -- which normally wont change it at all */
             param_track->frames[i][0] = 
-                (((param_track->frames[i][0]-cg_db->f0_mean)/cg_db->f0_stddev) 
+                (((f0-cg_db->f0_mean)/cg_db->f0_stddev) 
                  *stddev)+mean;
             /* Some safety checks */
             if (param_track->frames[i][0] < 50)
@@ -514,6 +522,16 @@ static void cg_smooth_F0(cst_utterance *utt,
             param_track->frames[i][0] = 0.0;
     }
 
+    return;
+}
+
+static void cg_smooth_F0(cst_utterance *utt,
+                         cst_cg_db *cg_db,
+                         cst_track *param_track)
+{
+    /* Smooth F0 and mark unvoice frames as 0.0 */
+    cg_F0_interpolate_spline(utt,param_track);
+    cg_scale_and_mask_F0(utt,cg_db,param_track);
     return;
 }
 

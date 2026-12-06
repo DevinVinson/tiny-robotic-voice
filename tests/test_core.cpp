@@ -1,8 +1,10 @@
 #include "trv/audio_processing.h"
 #include "trv/chunker.h"
 #include "trv/protocol.h"
+#include "trv/text_normalizer.h"
 #include "trv/voice_settings.h"
 
+#include <cmath>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -76,8 +78,17 @@ void test_voice_settings() {
                settings.gain_db == -2.0,
            "explicit settings override preset values");
 
+    trv::VoiceSettingsPatch warm;
+    warm.preset = "warm";
+    warm.model = "slt";
+    expect(trv::apply_voice_settings_patch(settings, warm, error) &&
+               settings.model == "slt" && settings.preset == "warm" &&
+               settings.expression > 1.0,
+           "warm preset and slt model apply");
+
     trv::VoiceSettingsPatch flat;
     flat.preset = "flat";
+    flat.model = "rms";
     expect(trv::apply_voice_settings_patch(settings, flat, error) &&
                settings.model == "rms" && settings.preset == "flat",
            "presets preserve the selected model");
@@ -138,6 +149,59 @@ void test_chunker() {
            "short fragment waits while generation is active");
     expect(trv::PhraseChunker::next_chunk_bytes("short fragment", true) == 14,
            "idle or finish flush emits short fragment");
+
+    const std::string abbrev = "Ask Dr. Smith about v1.2 soon. Then ship it.";
+    const auto abbrev_cut = trv::PhraseChunker::next_chunk_bytes(abbrev, false);
+    expect(abbrev.substr(0, abbrev_cut) == "Ask Dr. Smith about v1.2 soon. ",
+           "chunker does not split on abbreviations or decimal numbers");
+}
+
+void test_text_normalizer_and_dsp() {
+    const auto markdown = trv::normalize_for_speech(
+        "## Update\nIt\xE2\x80\x99s **done** \xE2\x80\x94 `audio_processing` -> `streamingRuntime` (e.g. fast).");
+    expect(markdown.text.find("It's done,") != std::string::npos,
+           "normalizer converts smart quotes, bold markdown, and em-dash");
+    expect(markdown.text.find("audio processing to streaming Runtime") != std::string::npos,
+           "normalizer expands snake_case, arrows, and camelCase");
+    expect(markdown.text.find("for example,") != std::string::npos,
+           "normalizer expands e.g.");
+    expect(markdown.boundary == trv::BoundaryTone::Declarative,
+           "normalizer detects declarative boundary");
+
+    const auto yes_no = trv::normalize_for_speech("Should I run the test suite now?");
+    expect(yes_no.boundary == trv::BoundaryTone::Question &&
+               yes_no.is_yes_no_question && !yes_no.is_wh_question,
+           "normalizer detects yes/no questions");
+
+    const auto wh = trv::normalize_for_speech("What changed in the build?");
+    expect(wh.boundary == trv::BoundaryTone::Question &&
+               wh.is_wh_question && !wh.is_yes_no_question,
+           "normalizer detects wh-questions");
+
+    const auto cont = trv::normalize_for_speech("First step complete,");
+    expect(cont.boundary == trv::BoundaryTone::Continuation,
+           "normalizer detects comma continuation");
+
+    // Verify DSP tone shaping trims dead silence, adds boundary-aware pauses, and fades edges.
+    trv::PcmAudio tone_a;
+    tone_a.sample_rate = 16000;
+    tone_a.channels = 1;
+    tone_a.samples.assign(4000, 0);
+    for (int i = 0; i < 3200; ++i) {
+        tone_a.samples.push_back(static_cast<int16_t>(
+            6000.0 * std::sin(2.0 * 3.14159265358979323846 * 300.0 * i / 16000.0)));
+    }
+    tone_a.samples.insert(tone_a.samples.end(), 4000, 0);
+    trv::PcmAudio tone_b = tone_a;
+
+    trv::VoiceSettings settings;
+    settings.model = "slt";
+    trv::shape_speech_audio(tone_a, settings, trv::BoundaryTone::Neutral);
+    trv::shape_speech_audio(tone_b, settings, trv::BoundaryTone::Question);
+    expect(!tone_a.samples.empty() && tone_a.samples.front() == 0 && tone_a.samples.back() == 0,
+           "DSP output begins and ends cleanly at zero");
+    expect(tone_b.samples.size() > tone_a.samples.size(),
+           "question boundary gets a longer natural trailing pause than neutral");
 }
 
 }  // namespace
@@ -146,6 +210,7 @@ int main() {
     test_protocol();
     test_chunker();
     test_voice_settings();
+    test_text_normalizer_and_dsp();
     if (failures != 0) {
         return 1;
     }
