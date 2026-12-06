@@ -11,13 +11,13 @@ FLITE_LIB_DIR = $(firstword $(wildcard $(FLITE_DIR)/build/*/lib))
 CPPFLAGS := -Iinclude -Ithird_party/yyjson -Ithird_party/miniaudio -I$(FLITE_DIR)/include
 CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -Wpedantic -pthread
 CFLAGS := -O2 -Wall -Wextra
-LDLIBS = -L$(FLITE_LIB_DIR) -lflite_cmu_us_kal16 -lflite_cmu_us_rms \
+LDLIBS = -L$(FLITE_LIB_DIR) -lflite_cmu_us_slt -lflite_cmu_us_rms -lflite_cmu_us_kal16 \
 	-lflite_usenglish -lflite_cmulex -lflite \
 	-framework CoreAudio -framework AudioToolbox -framework CoreFoundation -framework AVFoundation
 
 TRV_CPP := src/main.cpp src/chunker.cpp src/protocol.cpp src/flite_engine.cpp \
 	src/miniaudio_output.cpp src/streaming_runtime.cpp src/voice_settings.cpp \
-	src/audio_processing.cpp
+	src/audio_processing.cpp src/text_normalizer.cpp
 TRV_OBJECTS := $(TRV_CPP:%.cpp=$(BUILD_DIR)/%.o) \
 	$(BUILD_DIR)/src/miniaudio_impl.o $(BUILD_DIR)/third_party/yyjson/yyjson.o
 TRV_DEPFILES := $(TRV_CPP:%.cpp=$(BUILD_DIR)/%.d)
@@ -51,7 +51,7 @@ $(BUILD_DIR)/third_party/yyjson/yyjson.o: third_party/yyjson/yyjson.c Makefile
 
 TEST_COMMON := $(BUILD_DIR)/src/chunker.o $(BUILD_DIR)/src/protocol.o \
 	$(BUILD_DIR)/src/voice_settings.o $(BUILD_DIR)/src/audio_processing.o \
-	$(BUILD_DIR)/third_party/yyjson/yyjson.o
+	$(BUILD_DIR)/src/text_normalizer.o $(BUILD_DIR)/third_party/yyjson/yyjson.o
 
 $(BUILD_DIR)/tests/test_core: tests/test_core.cpp $(TEST_COMMON)
 	@mkdir -p $(@D)
@@ -60,14 +60,15 @@ $(BUILD_DIR)/tests/test_core: tests/test_core.cpp $(TEST_COMMON)
 $(BUILD_DIR)/tests/test_runtime: tests/test_runtime.cpp $(BUILD_DIR)/src/chunker.o \
 	$(BUILD_DIR)/src/protocol.o $(BUILD_DIR)/src/streaming_runtime.o \
 	$(BUILD_DIR)/src/voice_settings.o $(BUILD_DIR)/src/audio_processing.o \
-	$(BUILD_DIR)/third_party/yyjson/yyjson.o
+	$(BUILD_DIR)/src/text_normalizer.o $(BUILD_DIR)/third_party/yyjson/yyjson.o
 	@mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ -o $@
 
-$(BUILD_DIR)/tests/test_flite: tests/test_flite.cpp $(BUILD_DIR)/src/flite_engine.o | flite
+$(BUILD_DIR)/tests/test_flite: tests/test_flite.cpp $(BUILD_DIR)/src/flite_engine.o \
+	$(BUILD_DIR)/src/audio_processing.o $(BUILD_DIR)/src/text_normalizer.o | flite
 	@mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $^ -L$(FLITE_LIB_DIR) \
-		-lflite_cmu_us_kal16 -lflite_cmu_us_rms \
+		-lflite_cmu_us_slt -lflite_cmu_us_rms -lflite_cmu_us_kal16 \
 		-lflite_usenglish -lflite_cmulex -lflite -o $@
 
 test: flite $(BUILD_DIR)/tests/test_core $(BUILD_DIR)/tests/test_runtime $(BUILD_DIR)/tests/test_flite

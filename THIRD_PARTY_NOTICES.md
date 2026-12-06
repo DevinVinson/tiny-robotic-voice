@@ -7,11 +7,17 @@ files are retained alongside their sources.
 
 - Revision: `6c9f20dc915b17f5619340069889db0aa007fcdc`
 - Source: <https://github.com/festvox/flite>
-- Use: speech core, US English frontend, CMU lexicon, `cmu_us_kal16` diphone
-  voice, and `cmu_us_rms` ClusterGen voice
+- Use: speech core, US English frontend, CMU lexicon, `cmu_us_slt` ClusterGen
+  voice, `cmu_us_rms` ClusterGen voice, and `cmu_us_kal16` diphone voice
 - License text: [`third_party/flite/COPYING`](third_party/flite/COPYING)
-- Local configuration: built with `--with-audio=none --with-langvox=ben`; upstream
-  source is otherwise unmodified.
+- Local configuration: built with `--with-audio=none --with-langvox=ben`.
+- Local modifications (marked with `TRV modification` in source):
+  - `third_party/flite/config/ben.lv`: enabled `cmu_us_slt`, `cmu_us_rms`, and
+    `cmu_us_kal16`.
+  - `third_party/flite/src/cg/cst_cg.c`: applied F0 mean/stddev scaling and
+    voicing masking after `cst_spamf0` (so `f0_shift` and `int_f0_target_stddev`
+    work on `spamf0` voices such as `cmu_us_rms`), and added an optional
+    `cg_post_f0_hook_func` utterance hook prior to MLSA resynthesis.
 
 Flite's notice requires the software to be identified as not being part of the
 Festival Speech Synthesis System and not being a derivative of Festival. Tiny

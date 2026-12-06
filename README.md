@@ -4,8 +4,10 @@ Local streaming text-to-speech for AI agents.
 
 - Streams partial responses before generation is complete
 - Runs locally with no API key, cloud speech, or network access
-- Bundles Flite's `cmu_us_kal16` diphone and `cmu_us_rms` ClusterGen voices
-- Interrupts obsolete speech without restarting the process
+- Bundles Flite's `cmu_us_slt` and `cmu_us_rms` ClusterGen voices plus `cmu_us_kal16` diphone
+- Adds prosody contour shaping (natural declination, rising questions, clause continuations, and word-rhythm pacing) and lightweight EQ/tone DSP
+- Cleans common AI agent text (smart quotes, markdown emphasis, `snake_case`, `camelCase`, arrows, and abbreviations) before synthesis
+- Interrupts obsolete speech cleanly without restarting the process
 - Keeps text and audio memory bounded
 
 Supported: **macOS on Apple Silicon**. The bundled voices are English-focused
@@ -18,8 +20,9 @@ Install Apple's Command Line Tools if necessary, then build:
 ```sh
 make
 ./build/trv doctor
-./build/trv say "Tiny Robotic Voice is working."
-./build/trv say --model rms --preset tiny "This uses ClusterGen."
+./build/trv say "Tiny Robotic Voice is working. Ready for the next step?"
+./build/trv say --model rms --preset warm "This uses the deeper ClusterGen voice."
+./build/trv say --model kal16 --preset tiny "This uses the classic diphone voice."
 ```
 
 The repository vendors pinned source revisions of Flite, miniaudio, and yyjson.
@@ -34,7 +37,7 @@ diagnostics go to standard error. `ready` means the speech engine, bundled voice
 playback device, audio callback, and workers are all usable.
 
 ```jsonl
-{"type":"ready","voice":{"model":"kal16","preset":"default","speed":1.0,"pitch_semitones":0.0,"expression":1.0,"gain_db":0.0}}
+{"type":"ready","voice":{"model":"slt","preset":"default","speed":1.0,"pitch_semitones":0.0,"expression":1.0,"gain_db":0.0}}
 {"type":"start","session":"response-42","voice":{"model":"rms","preset":"tiny"}}
 {"type":"session_started","session":"response-42","voice":{"model":"rms","preset":"tiny","speed":1.1,"pitch_semitones":4.0,"expression":0.7,"gain_db":-1.0}}
 {"type":"append","session":"response-42","text":"The interesting thing "}
@@ -66,11 +69,11 @@ is fixed for that session. `ready` reports process defaults, while
 
 Both `say` and `stream` accept these options:
 
-- `--model kal16|rms` — select the Kal16 diphone or RMS ClusterGen model
-- `--preset default|tiny|deep|flat`
+- `--model slt|rms|kal16` — select `slt` (clear ClusterGen, default), `rms` (deeper ClusterGen), or `kal16` (classic diphone)
+- `--preset default|warm|tiny|deep|flat`
 - `--speed 0.6..1.8` — semantic speed multiplier; larger is faster
 - `--pitch-semitones -12..12` — relative pitch shift
-- `--expression 0..2` — pitch variation; zero is monotone
+- `--expression 0..2` — pitch variation and prosody flow; zero is monotone
 - `--gain-db -24..6` — output gain with saturating PCM clipping
 - `--config <path>` — load a specific JSON preset
 - `--no-config` — ignore automatic repository configuration
@@ -95,7 +98,7 @@ The file may contain a model, preset, individual settings, or any combination.
 Individual values override the preset. Presets change acoustic controls without
 changing the selected model. Resolution order is built-in defaults, JSON
 configuration, CLI options, then a streaming session's `start.voice` object.
-The default model is `kal16`; select `rms` for ClusterGen. Unknown keys, models,
+The default model is `slt`; select `rms` for a deeper ClusterGen voice or `kal16` for the classic diphone voice. Unknown keys, models,
 or presets, invalid JSON, non-finite numbers, and out-of-range values fail
 explicitly. Configuration is limited to 64 KiB.
 

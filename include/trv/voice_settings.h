@@ -7,7 +7,7 @@
 namespace trv {
 
 struct VoiceSettings {
-    std::string model = "kal16";
+    std::string model = "slt";
     std::string preset = "default";
     double speed = 1.0;
     double pitch_semitones = 0.0;
