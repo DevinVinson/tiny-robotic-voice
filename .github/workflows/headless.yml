@@ -31,6 +31,7 @@ jobs:
           gcc -O2 -c third_party/yyjson/yyjson.c -o yyjson.o
           g++ -std=c++17 -O2 -pthread -Iinclude -Ithird_party/yyjson -c src/{protocol,chunker,text_normalizer,voice_settings,voice_catalog,streaming_runtime,audio_processing}.cpp
           for suite in core runtime playback; do
-            g++ -std=c++17 -O2 -pthread -Iinclude "tests/test_$suite.cpp" *.o -o "$suite.exe"
+            # Static, because Git Bash can find a different libstdc++ from the compiler's.
+            g++ -std=c++17 -O2 -pthread -static -Iinclude "tests/test_$suite.cpp" *.o -o "$suite.exe"
             "./$suite.exe"
           done
