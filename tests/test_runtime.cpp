@@ -235,9 +235,57 @@ bool test_failed_turns() {
     return true;
 }
 
+// A voice that loads during the first session must not take over halfway through it.
+bool test_stand_in() {
+    class LoadingSpeech final : public trv::SpeechEngine {
+    public:
+        int sample_rate() const override { return 8000; }
+        std::string ready_model(const std::string& model) override {
+            return loaded ? model : trv::kVoiceModels[0];
+        }
+        trv::PcmAudio synthesize(const std::string&, const trv::VoiceSettings& voice) override {
+            loaded = true;
+            models.push_back(voice.model);
+            return {8000, 1, std::vector<int16_t>(80, 100)};
+        }
+        std::atomic<bool> loaded{false};
+        std::vector<std::string> models;
+    } speech;
+    RecordingAudio audio;
+    std::mutex mutex;
+    std::vector<std::string> events;
+    trv::VoiceSettings voice;
+    voice.model = "wanted";
+    trv::StreamingRuntime runtime(speech, audio, [&](const std::string& event) {
+        std::lock_guard<std::mutex> lock(mutex);
+        events.push_back(event);
+    }, voice);
+    runtime.start_workers();
+    for (const std::string session : {"one", "two"}) {
+        runtime.handle(command(trv::CommandType::Start, session));
+        runtime.handle(command(trv::CommandType::Append, session,
+                               "This first sentence is long enough to speak by itself. "
+                               "This second sentence is long enough to speak by itself too."));
+        runtime.handle(command(trv::CommandType::Finish, session));
+        if (!wait_for_event(mutex, events, "\"type\":\"finished\",\"session\":\"" + session)) return false;
+    }
+    runtime.shutdown(false);
+    const std::string stand_in = trv::kVoiceModels[0];
+    const std::size_t half = speech.models.size() / 2;
+    if (half < 2) return false;
+    for (std::size_t i = 0; i < speech.models.size(); ++i) {
+        if (speech.models[i] != (i < half ? stand_in : "wanted")) return false;
+    }
+    return events.front().find("\"model\":\"" + stand_in + "\"") != std::string::npos;
+}
+
 }  // namespace
 
 int main() {
+    if (!test_stand_in()) {
+        std::cerr << "stand-in voice test failed\n";
+        return 1;
+    }
     if (!test_delivery() || !test_failed_turns()) {
         std::cerr << "bounded delivery or failure recovery test failed\n";
         return 1;

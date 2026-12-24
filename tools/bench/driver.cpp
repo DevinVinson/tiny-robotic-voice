@@ -1,6 +1,7 @@
 // Headless synthesis worker for run.py. Each process measures one configuration.
 #include "trv/audio_processing.h"
 #include "trv/speech_engine.h"
+#include "trv/voice_catalog.h"
 
 #include <algorithm>
 #include <chrono>
@@ -58,7 +59,10 @@ int main(int argc, char** argv) try {
     std::vector<std::string> lines;
     for (std::string line; std::getline(std::cin, line);) lines.push_back(line);
     const auto start = Clock::now();
-    auto engine = trv::make_flite_engine(std::string(argv[3]) == "shaped");
+    // Neural voices are always shaped. Synthesis waits for one to load, so pass 0 includes that.
+    const bool neural = trv::find_neural_voice(voice.model) != nullptr;
+    auto engine = neural ? trv::make_speech_engine()
+                         : trv::make_flite_engine(std::string(argv[3]) == "shaped");
     const double init_ms = elapsed_ms(start);
 
     std::cout << "pass,prompt,init_ms,wall_ms,cpu_ms,frames,hz,peak_kib\n"

@@ -33,6 +33,23 @@ Robotic Voice is an independent utility that uses Flite as a library.
 
 Tiny Robotic Voice uses miniaudio under its MIT No Attribution option.
 
+## ONNX Runtime
+
+- Version: 1.32.0
+- Source: <https://github.com/microsoft/onnxruntime>
+- Use: C API headers only, unmodified. `trv voices install` downloads the library itself
+  from the project's release, with its license and notices.
+- License text: [`third_party/onnxruntime/LICENSE`](third_party/onnxruntime/LICENSE)
+
+## Downloadable voices
+
+These are not part of this repository or its builds. `trv voices install` fetches them
+from their authors.
+
+- Eleanor: [Kitten TTS 2 Pico](https://huggingface.co/KittenML/kitten-tts-2-pico), Apache-2.0
+- Heart: [mesm-tts](https://huggingface.co/mesmertech/mesm-tts), Apache-2.0
+- Paradee Heart: [Paradee 8M v1.3](https://huggingface.co/sahilmahendrakar/Paradee-8M-v1.3), Apache-2.0
+
 ## yyjson
 
 - Revision: `db37a64d63d38a8ddea35aa811b1163831028490`

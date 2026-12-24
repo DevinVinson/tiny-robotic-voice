@@ -265,6 +265,8 @@ bool StreamingRuntime::handle(const Command& command) {
                              command.session);
                 return true;
             }
+            // One voice for the whole session: the requested one, or a stand-in while it loads.
+            impl_->current_voice.model = impl_->speech.ready_model(impl_->current_voice.model);
             impl_->generation = impl_->current_generation.fetch_add(1) + 1;
             impl_->audio.set_valid_generation(impl_->generation);
             impl_->active = true;

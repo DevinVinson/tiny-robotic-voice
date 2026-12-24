@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <numeric>
 #include <vector>
 
 namespace trv {
@@ -140,17 +142,20 @@ void shape_speech_audio(PcmAudio& audio, const VoiceSettings& settings, Boundary
         presence = Biquad::peaking(sr, 2150.0, 1.1, 2.2);
         debuzz = Biquad::peaking(sr, 3650.0, 1.35, -2.8);
         air_rolloff = Biquad::high_shelf(sr, 5800.0, 0.75, -2.2);
-    } else {
-        // Female ClusterGen (slt): warm low-mid body, light presence, smooth sibilance/buzz.
+    } else if (settings.model == "slt") {
+        // Female ClusterGen: warm low-mid body, light presence, smooth sibilance/buzz.
         warmth = Biquad::peaking(sr, 225.0, 0.9, 2.0);
         presence = Biquad::peaking(sr, 2200.0, 1.15, 0.9);
         debuzz = Biquad::peaking(sr, 4150.0, 1.35, -2.2);
         air_rolloff = Biquad::high_shelf(sr, 5700.0, 0.75, -2.6);
     }
+    // Neural voices need no tone correction, only the trimming and leveling below.
 
     // Locate active speech boundaries so excessive Flite silence padding can be replaced
     // with consistent, punctuation-aware breath pauses.
     constexpr double kSilenceThreshold = 0.0075;
+    // Neural voices are silent between sounds, so quiet openings such as "f" can be kept.
+    const double edge_threshold = has_voice_model(settings.model) ? kSilenceThreshold : 0.0015;
     std::size_t first_active = signal.size();
     std::size_t last_active = 0;
     double active_energy = 0.0;
@@ -164,11 +169,13 @@ void shape_speech_audio(PcmAudio& audio, const VoiceSettings& settings, Boundary
         x = debuzz.process(x);
         signal[i] = air_rolloff.process(x);
         const double mag = std::abs(signal[i]);
-        if (mag >= kSilenceThreshold) {
+        if (mag >= edge_threshold) {
             if (first_active == signal.size()) {
                 first_active = i;
             }
             last_active = i;
+        }
+        if (mag >= kSilenceThreshold) {
             active_energy += signal[i] * signal[i];
             ++active_count;
         }
@@ -216,6 +223,47 @@ void shape_speech_audio(PcmAudio& audio, const VoiceSettings& settings, Boundary
     }
 
     audio.samples = std::move(out);
+}
+
+std::vector<float> resample(const std::vector<float>& input, int from, int to) {
+    if (from <= 0 || to <= 0 || from == to || input.empty()) return input;
+    const int divisor = std::gcd(from, to);
+    const std::size_t phases = static_cast<std::size_t>(to / divisor);
+    const std::size_t step = static_cast<std::size_t>(from / divisor);
+    // Windowed sinc. Going down, the cutoff drops to keep folded frequencies out.
+    const double cutoff = 0.95 * std::min(1.0, static_cast<double>(to) / from);
+    const int half = static_cast<int>(std::ceil(16.0 / cutoff));
+    const std::size_t taps = static_cast<std::size_t>(2 * half);
+    std::vector<float> table(phases * taps);
+    for (std::size_t phase = 0; phase < phases; ++phase) {
+        double sum = 0.0;
+        std::vector<double> row(taps);
+        for (std::size_t k = 0; k < taps; ++k) {
+            const double t = static_cast<double>(k) - half + 1 -
+                             static_cast<double>(phase) / static_cast<double>(phases);
+            const double x = kPi * cutoff * t;
+            const double window = 0.5 + 0.5 * std::cos(kPi * std::clamp(t / half, -1.0, 1.0));
+            row[k] = (std::abs(x) < 1e-9 ? 1.0 : std::sin(x) / x) * window;
+            sum += row[k];
+        }
+        for (std::size_t k = 0; k < taps; ++k) {
+            table[phase * taps + k] = static_cast<float>(row[k] / sum);
+        }
+    }
+    std::vector<float> output((input.size() * phases + step - 1) / step);
+    for (std::size_t n = 0; n < output.size(); ++n) {
+        const auto start = static_cast<std::ptrdiff_t>(n * step / phases) - half + 1;
+        const float* weights = &table[(n * step % phases) * taps];
+        float sum = 0.0f;
+        for (std::size_t k = 0; k < taps; ++k) {
+            const auto at = start + static_cast<std::ptrdiff_t>(k);
+            if (at >= 0 && at < static_cast<std::ptrdiff_t>(input.size())) {
+                sum += weights[k] * input[static_cast<std::size_t>(at)];
+            }
+        }
+        output[n] = sum;
+    }
+    return output;
 }
 
 void apply_output_gain(PcmAudio& audio, const VoiceSettings& settings) {

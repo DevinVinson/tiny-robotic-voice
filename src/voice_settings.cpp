@@ -1,5 +1,7 @@
 #include "trv/voice_settings.h"
 
+#include "trv/voice_catalog.h"
+
 #include "yyjson.h"
 
 #include <cmath>
@@ -85,11 +87,20 @@ bool apply_voice_settings_patch(VoiceSettings& settings, const VoiceSettingsPatc
         error = "Unknown voice preset. Expected default, warm, tiny, deep, or flat.";
         return false;
     }
-    if (patch.model && !has_voice_model(*patch.model)) {
+    const NeuralVoice* neural = patch.model ? find_neural_voice(*patch.model) : nullptr;
+    if (neural && !voice_installed(*neural)) {
+        error = "Voice '" + *patch.model + "' is not installed. Run: trv voices install " +
+                *patch.model;
+        return false;
+    }
+    if (patch.model && !neural && !has_voice_model(*patch.model)) {
         error = "Voice model unavailable. Available models:";
         for (const auto* model : kVoiceModels) {
             error += " ";
             error += model;
+        }
+        for (const auto& voice : neural_voices()) {
+            if (voice_installed(voice)) error += std::string(" ") + voice.id;
         }
         return false;
     }
