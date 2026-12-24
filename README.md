@@ -2,6 +2,34 @@
 
 Local streaming text-to-speech for AI agents.
 
+## Give your agent a voice
+
+Open this repo in your coding agent and ask it to try this prompt.
+
+> Read AGENTS.md and use Tiny Robotic Voice to narrate your work aloud.
+> Tell me what this repo does, explore how it works, and suggest one improvement.
+> Leave the files unchanged.
+
+To try it yourself, run these commands from the repo root in a terminal
+with speaker access. The helper needs Python 3.9+. The default build
+includes three voices and works offline.
+
+```sh
+make
+./build/trv doctor --json
+.agents/skills/narrate-with-trv/narrate.py say "Hello. I'm ready to get started."
+```
+
+Look for `"output_device":"available"` and then `finished (slt)` or another
+voice name. If a sandbox reports no audio or you hear nothing, run the
+audio commands on the host with permission. Without Python, use
+`./build/trv say "Hello."`.
+
+See [AGENTS.md](AGENTS.md) for the full workflow and [narration controls](#narration-for-agents)
+for switching voices and interrupting speech.
+
+## Features
+
 - Streams partial responses before generation is complete
 - Runs locally with no API key or cloud speech. Only `trv voices install` uses the network
 - Adds natural neural voices with one command, while a built-in voice speaks at once
@@ -15,7 +43,7 @@ Primary platform is **macOS on Apple Silicon**. Linux x86-64 and arm64 builds
 are experimental. The bundled voices are English-focused and intentionally robotic;
 the optional neural voices sound natural.
 
-## Quick start
+## Build and try the CLI
 
 Install Apple's Command Line Tools if necessary, then build:
 
@@ -173,8 +201,20 @@ the voice loads once:
 
 ```sh
 .agents/skills/narrate-with-trv/narrate.py say --model rms "I'll run the tests now."
+.agents/skills/narrate-with-trv/narrate.py say "The tests are complete."
 .agents/skills/narrate-with-trv/narrate.py stop
 ```
+
+Each call waits for playback by default. Add `--no-wait` after `say` to
+return when speech starts, or `--now` to interrupt and replace queued
+speech. Use `stop` after the last line finishes. An idle stream closes
+automatically after ten minutes.
+
+Use `./build/trv voices --json` to find installed voices. Pass `--model` on
+each line to keep the same override, or omit it to use the repo's
+`.trv.json` settings. The helper reports the voice it actually used.
+For a [neural voice](#neural-voices) that must speak the first line,
+use `./build/trv say --model paradee-heart "Hello."` once that voice is installed.
 
 ## Interrupt and replace
 
