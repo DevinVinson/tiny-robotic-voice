@@ -47,6 +47,10 @@ struct RuntimeDownload {
 [[nodiscard]] std::filesystem::path voice_home();
 [[nodiscard]] std::filesystem::path voice_folder(const NeuralVoice& voice);
 [[nodiscard]] std::filesystem::path runtime_library();
+// Written beside the library when it is installed: its size and SHA-256.
+[[nodiscard]] std::filesystem::path runtime_receipt();
+// Quick checks that every file exists at its expected size. `trv voices install` also compares
+// checksums, and replaces anything damaged.
 [[nodiscard]] bool runtime_installed();
 [[nodiscard]] bool voice_installed(const NeuralVoice& voice);
 

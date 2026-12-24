@@ -1,6 +1,8 @@
 #include "trv/voice_catalog.h"
 
+#include <cstdint>
 #include <cstdlib>
+#include <fstream>
 #include <system_error>
 
 namespace trv {
@@ -16,9 +18,10 @@ namespace {
     "b569f5efb789af5ba643a44af348427242ceb784/"
 #define TRV_ORT "https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/"
 
-bool has_file(const std::filesystem::path& path) {
+bool has_file(const std::filesystem::path& path, std::uintmax_t bytes) {
     std::error_code error;
-    return std::filesystem::is_regular_file(path, error);
+    return bytes > 0 && std::filesystem::is_regular_file(path, error) &&
+           std::filesystem::file_size(path, error) == bytes && !error;
 }
 
 }  // namespace
@@ -103,14 +106,19 @@ std::filesystem::path runtime_library() {
     return voice_home() / "runtime" / std::string(runtime->archive.sha256, 8) / runtime->library;
 }
 
+std::filesystem::path runtime_receipt() { return runtime_library().parent_path() / "receipt"; }
+
 bool runtime_installed() {
-    return runtime_download() && !voice_home().empty() && has_file(runtime_library());
+    if (!runtime_download() || voice_home().empty()) return false;
+    std::uintmax_t bytes = 0;
+    std::ifstream(runtime_receipt()) >> bytes;
+    return has_file(runtime_library(), bytes);
 }
 
 bool voice_installed(const NeuralVoice& voice) {
     if (!runtime_installed()) return false;
     for (const auto& file : voice.files) {
-        if (!has_file(voice_folder(voice) / file.name)) return false;
+        if (!has_file(voice_folder(voice) / file.name, file.bytes)) return false;
     }
     return true;
 }

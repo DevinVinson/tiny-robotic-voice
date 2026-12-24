@@ -15,6 +15,9 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <vector>
+
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace {
@@ -31,7 +34,26 @@ void write(const fs::path& path, const std::string& text) {
     std::ofstream(path, std::ios::binary) << text;
 }
 
-bool nothing_in(const fs::path& path) { return !fs::exists(path) || fs::is_empty(path); }
+bool nothing_in(const fs::path& path) {
+    if (!fs::exists(path)) return true;
+    for (const auto& entry : fs::directory_iterator(path)) {
+        if (entry.path().filename() != ".install-lock") return false;
+    }
+    return true;
+}
+
+void write_curl(const fs::path& work, const std::string& script) {
+    fs::create_directories(work / "bin");
+    write(work / "bin" / "curl", "#!/bin/sh\n" + script + "\n");
+    fs::permissions(work / "bin" / "curl", fs::perms::owner_all);
+}
+
+// A runtime that passes TRV's checks but is not a real library.
+void write_runtime() {
+    fs::create_directories(trv::runtime_library().parent_path());
+    write(trv::runtime_library(), "not a library");
+    write(trv::runtime_receipt(), "13 " + trv::sha256_file(trv::runtime_library()) + "\n");
+}
 
 void test_pronunciation() {
     const trv::Phonemizer phonemizer;
@@ -94,7 +116,6 @@ void test_checksum(const fs::path& work) {
 // Each stand-in curl must leave no voice behind, and no leftovers.
 void test_failed_installs(const fs::path& work) {
     const std::string path = std::getenv("PATH");
-    fs::create_directories(work / "bin");
     const fs::path home = work / "home with space";
     ::setenv("TRV_HOME", home.c_str(), 1);
     const auto* voice = trv::find_neural_voice("heart");
@@ -104,8 +125,7 @@ void test_failed_installs(const fs::path& work) {
         {"exit 0", ""},
     };
     for (const auto& [script, message] : cases) {
-        write(work / "bin" / "curl", std::string("#!/bin/sh\n") + script + "\n");
-        fs::permissions(work / "bin" / "curl", fs::perms::owner_all);
+        write_curl(work, script);
         ::setenv("PATH", ((work / "bin").string() + ":" + path).c_str(), 1);
         std::ostringstream progress;
         std::string error;
@@ -118,6 +138,77 @@ void test_failed_installs(const fs::path& work) {
     std::string error;
     expect(!trv::install_voice(*voice, progress, error) &&
                error.find("needs curl") != std::string::npos, "names a missing curl: " + error);
+    ::setenv("PATH", path.c_str(), 1);
+}
+
+// A tiny voice whose one file is "abc", so an install can succeed without the network.
+const trv::NeuralVoice& tiny_voice() {
+    static const trv::NeuralVoice voice = {
+        "tiny", "Tiny", "", "", "", "", "", trv::VoiceFamily::Mesm,
+        {{"model.onnx", "https://example.invalid/abc", 3,
+          "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}}};
+    return voice;
+}
+
+int downloads(const fs::path& log) {
+    std::ifstream file(log);
+    int count = 0;
+    for (std::string line; std::getline(file, line);) ++count;
+    return count;
+}
+
+void test_repair_and_locking(const fs::path& work) {
+    if (!trv::runtime_download()) return;
+    const std::string path = std::getenv("PATH");
+    const fs::path home = work / "repair", log = work / "downloads";
+    ::setenv("TRV_HOME", home.c_str(), 1);
+    ::setenv("PATH", ((work / "bin").string() + ":" + path).c_str(), 1);
+    write_curl(work, "echo x >> '" + log.string() + "'; sleep 0.2\n"
+                     "while [ $# -gt 1 ]; do [ \"$1\" = -o ] && printf abc > \"$2\"; shift; done");
+    write_runtime();
+    const auto& voice = tiny_voice();
+    const fs::path model = trv::voice_folder(voice) / "model.onnx";
+    std::ostringstream progress;
+    std::string error;
+    const auto install = [&] { return trv::install_voice(voice, progress, error); };
+
+    expect(install() && trv::voice_installed(voice) && downloads(log) == 1, "installs: " + error);
+    expect(install() && downloads(log) == 1, "an intact voice is not downloaded again");
+    int expected = 1;
+    for (const char* damage : {"", "ab", "abd"}) {  // empty, short, and the right size but wrong
+        write(model, damage);
+        expect(install() && downloads(log) == ++expected &&
+                   trv::sha256_file(model) == voice.files[0].sha256,
+               std::string("repairs a model holding '") + damage + "': " + error);
+    }
+    // The stand-in curl cannot supply a real runtime, so repairing one must fail, not claim success.
+    for (const char* damage : {"", "not a librarY"}) {
+        write(trv::runtime_library(), damage);
+        error.clear();
+        expect(!install() && error.find("checksum") != std::string::npos,
+               std::string("notices a runtime holding '") + damage + "': " + error);
+        expect(downloads(log) == ++expected, "only the runtime is downloaded again");
+        expect(trv::sha256_file(model) == voice.files[0].sha256, "a failed repair keeps the voice");
+    }
+    write_runtime();
+
+    // Several installs at once: one downloads, the rest wait and find its files intact.
+    fs::remove_all(trv::voice_folder(voice));
+    fs::create_directories(home / ".installing" / "voice");  // left by an install that was killed
+    fs::remove(log);
+    std::vector<pid_t> children;
+    for (int i = 0; i < 6; ++i) {
+        const pid_t child = ::fork();
+        if (child == 0) ::_exit(install() ? 0 : 1);
+        children.push_back(child);
+    }
+    for (const pid_t child : children) {
+        int status = -1;
+        ::waitpid(child, &status, 0);
+        expect(status == 0, "an install beside others succeeds");
+    }
+    expect(downloads(log) == 1, "six installs download once, not " + std::to_string(downloads(log)));
+    expect(trv::voice_installed(voice) && !fs::exists(home / ".installing"), "one clean result");
     ::setenv("PATH", path.c_str(), 1);
 }
 
@@ -135,9 +226,12 @@ void test_settings_and_stand_in(const fs::path& work) {
     const auto* voice = trv::find_neural_voice("eleanor");
     if (!trv::runtime_download()) return;
     fs::create_directories(trv::voice_folder(*voice));
-    fs::create_directories(trv::runtime_library().parent_path());
-    write(trv::runtime_library(), "not a library");
-    for (const auto& file : voice->files) write(trv::voice_folder(*voice) / file.name, "x");
+    write_runtime();
+    for (const auto& file : voice->files) {
+        write(trv::voice_folder(*voice) / file.name, "x");
+        expect(!trv::voice_installed(*voice), "a file of the wrong size does not count");
+        fs::resize_file(trv::voice_folder(*voice) / file.name, file.bytes);
+    }
     expect(trv::apply_voice_settings_patch(settings, patch, error), "a present voice is accepted");
     auto engine = trv::make_speech_engine();
     const std::string stand_in = trv::has_voice_model("rms") ? "rms" : trv::kVoiceModels[0];
@@ -202,6 +296,7 @@ int main() {
         test_resample();
         test_checksum(work);
         test_failed_installs(work);
+        test_repair_and_locking(work);
         test_settings_and_stand_in(work);
         fs::remove_all(work);
     }

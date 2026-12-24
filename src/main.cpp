@@ -513,12 +513,13 @@ int install(const std::string& id) {
         std::cerr << "trv: unknown voice '" << id << "'. Run: trv voices\n";
         return kExitUsage;
     }
-    if (!trv::voice_installed(*voice)) {
-        std::string error;
-        if (!trv::install_voice(*voice, std::cerr, error)) {
-            std::cerr << "trv: " << error << '\n';
-            return kExitInternal;
-        }
+    // Let Ctrl-C stop an install at any point. The next one clears what it leaves.
+    std::signal(SIGINT, SIG_DFL);
+    std::signal(SIGTERM, SIG_DFL);
+    std::string error;
+    if (!trv::install_voice(*voice, std::cerr, error)) {
+        std::cerr << "trv: " << error << '\n';
+        return kExitInternal;
     }
     std::cout << id << " is installed. Try: trv say --model " << id << " \"Hello.\"\n";
     return 0;

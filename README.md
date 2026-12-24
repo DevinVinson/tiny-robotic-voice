@@ -52,8 +52,9 @@ downloads [ONNX Runtime](https://github.com/microsoft/onnxruntime), once: 39 MB
 on macOS, 11 to 13 MB on Linux. Installing neural voices on Linux is untested.
 
 Files go to `~/.local/share/trv`, or to `$TRV_HOME` if set. Each comes from a
-pinned address and must match a pinned SHA-256 checksum before it is used. Delete
-the folder to remove them. Installing needs `curl` and `tar`.
+pinned address and must match a pinned SHA-256 checksum before it is used. Running
+`install` again checks the files and replaces any that are damaged. Delete the folder
+to remove them. Installing needs `curl` and `tar`.
 
 In `stream`, a session never waits for a neural voice to load. A session that starts
 too early uses RMS (or the build's own voice) from start to finish, and

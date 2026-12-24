@@ -228,7 +228,12 @@ private:
 }  // namespace
 
 std::unique_ptr<OnnxVoice> load_onnx_voice(const NeuralVoice& voice) {
-    return std::make_unique<OrtVoice>(voice);
+    try {
+        return std::make_unique<OrtVoice>(voice);
+    } catch (const std::exception& error) {
+        throw std::runtime_error(std::string(error.what()) + " To repair it, run: trv voices install " +
+                                 voice.id);
+    }
 }
 
 }  // namespace trv

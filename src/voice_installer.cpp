@@ -1,6 +1,7 @@
 #include "voice_installer.h"
 
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -171,16 +172,60 @@ void unpack_runtime(const fs::path& archive, const fs::path& folder, const std::
     fs::remove_all(folder / *fs::path(names.front()).begin());
 }
 
-// Another install may finish first, and its copy passed the same checks.
-void publish(const fs::path& from, const fs::path& to, bool (*ready)(const NeuralVoice&),
-             const NeuralVoice& voice) {
-    if (ready(voice)) return;
+bool voice_intact(const NeuralVoice& voice) {
+    for (const auto& file : voice.files) {
+        const fs::path path = voice_folder(voice) / file.name;
+        if (!fs::is_regular_file(path) || sha256_file(path) != file.sha256) return false;
+    }
+    return true;
+}
+
+bool runtime_intact() {
+    if (!runtime_installed()) return false;
+    std::uintmax_t bytes = 0;
+    std::string checksum;
+    std::ifstream(runtime_receipt()) >> bytes >> checksum;
+    return sha256_file(runtime_library()) == checksum;
+}
+
+// Swaps a checked folder into place. A damaged one is set aside, not deleted, until that works.
+void publish(const fs::path& from, const fs::path& to, const fs::path& aside) {
     fs::create_directories(to.parent_path());
-    if (fs::exists(to)) fs::remove_all(to);  // incomplete: an earlier check found files missing
+    const bool replacing = fs::exists(to);
+    if (replacing) fs::rename(to, aside);
     std::error_code error;
     fs::rename(from, to, error);
-    if (error && !ready(voice)) throw fs::filesystem_error("Could not install", to, error);
+    if (!error) return;
+    std::error_code ignored;
+    if (replacing) fs::rename(aside, to, ignored);
+    throw fs::filesystem_error("Could not install", to, error);
 }
+
+// Held for the whole install. The system releases it if the process dies.
+class InstallLock {
+public:
+    InstallLock(const fs::path& path, std::ostream& progress)
+        : file_(::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600)) {
+        if (file_ < 0) throw std::runtime_error("Could not open " + path.string() + ".");
+        if (::flock(file_, LOCK_EX | LOCK_NB) == 0) return;
+        if (errno == EWOULDBLOCK) {
+            progress << "Waiting for another install to finish..." << std::endl;
+            int result = 0;
+            do {
+                result = ::flock(file_, LOCK_EX);
+            } while (result != 0 && errno == EINTR);
+            if (result == 0) return;
+        }
+        ::close(file_);
+        throw std::runtime_error("Could not lock " + path.string() + ".");
+    }
+    ~InstallLock() { ::close(file_); }
+    InstallLock(const InstallLock&) = delete;
+    InstallLock& operator=(const InstallLock&) = delete;
+
+private:
+    int file_;
+};
 
 struct TemporaryFolder {
     fs::path path;
@@ -212,8 +257,14 @@ bool install_voice(const NeuralVoice& voice, std::ostream& progress, std::string
         const fs::path home = voice_home();
         if (home.empty()) throw std::runtime_error("Set HOME or TRV_HOME first.");
         fs::create_directories(home);
-        const TemporaryFolder work{home / (".install-" + std::to_string(::getpid()))};
+        const InstallLock lock(home / ".install-lock", progress);
+        // Holding the lock, so a leftover folder belongs to an install that was stopped.
+        const TemporaryFolder work{home / ".installing"};
         fs::remove_all(work.path);
+
+        const bool needs_voice = !voice_intact(voice);
+        const bool needs_runtime = !runtime_intact();
+        if (!needs_voice && !needs_runtime) return true;
         fs::create_directories(work.path / "voice");
         fs::create_directories(work.path / "runtime");
 
@@ -223,15 +274,18 @@ bool install_voice(const NeuralVoice& voice, std::ostream& progress, std::string
             pid_t child;
         };
         std::vector<Download> downloads;
-        for (const auto& file : voice.files) {
-            downloads.push_back({&file, work.path / "voice" / file.name, 0});
+        if (needs_voice) {
+            for (const auto& file : voice.files) {
+                downloads.push_back({&file, work.path / "voice" / file.name, 0});
+            }
         }
-        const bool needs_runtime = !runtime_installed();
         const fs::path archive = work.path / runtime->archive.name;
         if (needs_runtime) downloads.push_back({&runtime->archive, archive, 0});
         std::size_t bytes = 0;
         for (const auto& download : downloads) bytes += download.file->bytes;
-        progress << "Downloading " << voice.name << (needs_runtime ? " and ONNX Runtime" : "")
+        progress << "Downloading " << (needs_voice ? voice.name : "")
+                 << (needs_voice && needs_runtime ? " and " : "")
+                 << (needs_runtime ? "ONNX Runtime" : "")
                  << ", " << (bytes + 500000) / 1000000 << " MB..." << std::endl;
 
         for (auto& download : downloads) {
@@ -250,10 +304,17 @@ bool install_voice(const NeuralVoice& voice, std::ostream& progress, std::string
 
         if (needs_runtime) {
             unpack_runtime(archive, work.path / "runtime", runtime->library);
+            const fs::path library = work.path / "runtime" / runtime->library;
+            std::ofstream receipt(work.path / "runtime" / runtime_receipt().filename());
+            receipt << fs::file_size(library) << ' ' << sha256_file(library) << '\n';
+            receipt.close();
+            if (!receipt) throw std::runtime_error("Could not record the speech runtime.");
             publish(work.path / "runtime", runtime_library().parent_path(),
-                    [](const NeuralVoice&) { return runtime_installed(); }, voice);
+                    work.path / "old-runtime");
         }
-        publish(work.path / "voice", voice_folder(voice), voice_installed, voice);
+        if (needs_voice) {
+            publish(work.path / "voice", voice_folder(voice), work.path / "old-voice");
+        }
         return true;
     } catch (const std::exception& exception) {
         error = exception.what();
