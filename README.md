@@ -3,15 +3,17 @@
 Local streaming text-to-speech for AI agents.
 
 - Streams partial responses before generation is complete
-- Runs locally with no API key, cloud speech, or network access
+- Runs locally with no API key or cloud speech. Only `trv voices install` uses the network
+- Adds natural neural voices with one command, while a built-in voice speaks at once
 - Bundles Flite's `cmu_us_slt` and `cmu_us_rms` ClusterGen voices plus `cmu_us_kal16` diphone
 - Adds prosody contour shaping (natural declination, rising questions, clause continuations, and word-rhythm pacing) and lightweight EQ/tone DSP
-- Cleans common AI agent text (smart quotes, markdown emphasis, `snake_case`, `camelCase`, arrows, and abbreviations) before synthesis
+- Cleans common AI agent text (smart quotes, markdown emphasis, `snake_case`, `camelCase`, arrows, and abbreviations) and says developer terms such as API, PR, JSON, and `stdin` correctly before synthesis
 - Interrupts obsolete speech cleanly without restarting the process
 - Keeps text and audio memory bounded
 
-Supported: **macOS on Apple Silicon**. The bundled voices are English-focused
-and intentionally robotic.
+Primary platform is **macOS on Apple Silicon**. Linux x86-64 and arm64 builds
+are experimental. The bundled voices are English-focused and intentionally robotic;
+the optional neural voices sound natural.
 
 ## Quick start
 
@@ -26,8 +28,60 @@ make
 ```
 
 The repository vendors pinned source revisions of Flite, miniaudio, and yyjson.
-Building does not download dependencies, models, or voices. Flite is configured
+Building does not download dependencies, models, or voices. ONNX Runtime's headers are
+vendored too; its library is only opened when a neural voice is used. Flite is configured
 without its own audio layer; TRV sends its in-memory PCM directly to miniaudio.
+
+## Neural voices
+
+```sh
+./build/trv voices                  # list voices; add --json for agents
+./build/trv voices install eleanor
+./build/trv say --model eleanor "The tests passed. Ready for the next step?"
+```
+
+| Voice | Download | Launch to first sentence ready | Next sentences | Peak memory |
+| --- | ---: | ---: | ---: | ---: |
+| `rms`, built in | none | 26 ms | 21 ms | 24 MB |
+| `heart`, smallest and quickest | 3 MB | 231 ms | 10 ms | 260 MB |
+| `paradee-heart` | 8 MB | 270 ms | 46 ms | 357 MB |
+| `eleanor`, best liked | 10 MB | 401 ms | 95 ms | 136 MB |
+
+Measured on an Apple M1 Pro without opening the speaker. The first install also
+downloads [ONNX Runtime](https://github.com/microsoft/onnxruntime), once: 39 MB
+on macOS, 11 to 13 MB on Linux. Installing neural voices on Linux is untested.
+
+Files go to `~/.local/share/trv`, or to `$TRV_HOME` if set. Each comes from a
+pinned address and must match a pinned SHA-256 checksum before it is used. Running
+`install` again checks the files and replaces any that are damaged. Delete the folder
+to remove them. Installing needs `curl` and `tar`.
+
+In `stream`, a session never waits for a neural voice to load. A session that starts
+too early uses RMS (or the build's own voice) from start to finish, and
+`session_started` reports the voice in use. The next session after loading uses the
+neural voice. `say` waits for the voice you asked for.
+
+Neural voices follow speed, pitch, and gain. They ignore `expression`, because their
+intonation comes from the model.
+
+## Compact builds
+
+Keep the standard executable or build just one voice into a separate binary.
+Kal16 is the fast diphone option. Experimental Kal uses 8 kHz speech for a
+smaller executable and a narrower frequency range. SLT and RMS are also
+available individually.
+
+```sh
+make VOICE=kal16 all test
+./build/kal16/trv say --no-config "The tests passed."
+make VOICE=kal all test
+./build/kal/trv doctor --json
+```
+
+The selected voice becomes the default for that binary. A configuration or
+session requesting an omitted model returns an error. The standard build
+still defaults to SLT and includes RMS and Kal16. See the
+[headless benchmark](tools/bench/README.md) for WAV comparisons and timings.
 
 ## Streaming
 
@@ -69,11 +123,11 @@ is fixed for that session. `ready` reports process defaults, while
 
 Both `say` and `stream` accept these options:
 
-- `--model slt|rms|kal16` — select `slt` (clear ClusterGen, default), `rms` (deeper ClusterGen), or `kal16` (classic diphone)
+- `--model slt|rms|kal16|eleanor|heart|paradee-heart` — select `slt` (clear ClusterGen, default), `rms` (deeper ClusterGen), `kal16` (classic diphone), or an installed neural voice
 - `--preset default|warm|tiny|deep|flat`
 - `--speed 0.6..1.8` — semantic speed multiplier; larger is faster
 - `--pitch-semitones -12..12` — relative pitch shift
-- `--expression 0..2` — pitch variation and prosody flow; zero is monotone
+- `--expression 0..2` — pitch variation and prosody flow; zero is monotone (built-in voices only)
 - `--gain-db -24..6` — output gain with saturating PCM clipping
 - `--config <path>` — load a specific JSON preset
 - `--no-config` — ignore automatic repository configuration
@@ -131,6 +185,8 @@ can start immediately through the already-open device.
 
 - `trv doctor [--json]` checks platform, Flite, both voices, Core Audio, and the
   default playback device without speaking.
+- `trv voices [--json]` lists every voice, with its download size and licence.
+- `trv voices install <id>` downloads and checks a neural voice.
 - `trv say [voice options] <text>` synthesizes, plays, drains, and exits.
 - `trv stream [voice options]` runs the foreground JSONL protocol until
   `shutdown`, stdin EOF, SIGINT, or SIGTERM.
@@ -153,16 +209,25 @@ an append is rejected with a recoverable `backpressure` error; accepted text is
 never silently dropped. The reader remains available for `interrupt` and
 `shutdown` while audio is saturated.
 
-TRV has no telemetry and makes no network requests. Streamed text is parsed as a
+TRV has no telemetry. Only `trv voices install` makes network requests, to GitHub and
+Hugging Face, and it sends no text. Streamed text is parsed as a
 JSON string and passed only to the speech engine. It never becomes a command,
 option, filename, lifecycle instruction, or log message.
 
+Both `say` and `stream` split long text at UTF-8 boundaries and send at most
+40 ms of PCM per write. Short exclamations such as “Done!” can commit immediately.
+A trailing numeric period can wait for more digits until idle or finish, subject
+to the phrase limit. A stalled device with pending frames fails after five seconds
+without progress. Failed turns emit an error and do not emit `finished`.
+
 ## Development and acceptance
 
-Run hardware-independent tests, including real in-memory Flite synthesis:
+Run hardware-independent tests, including real in-memory Flite synthesis. They need no
+network. With every neural voice installed, the second command speaks through them too:
 
 ```sh
 make test
+TRV_TEST_VOICES=1 build/tests/test_voices
 ```
 
 Then perform the speaker test:
@@ -177,6 +242,5 @@ required for release and cannot be replaced by CI.
 
 ## Current limitations
 
-This MVP supports one session and two English-focused robotic voice models with
-acoustic controls. It has no daemon, server, GUI, SSML, Markdown processing,
-neural model, cloud fallback, Linux build, or Windows build.
+This MVP supports one session and English-focused voices with acoustic controls. It has
+no daemon, server, GUI, SSML, cloud fallback, or Windows build.

@@ -3,11 +3,26 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace trv {
 
+// The first linked voice is also the default for CLI and streaming sessions.
+#ifdef TRV_SINGLE_VOICE
+inline constexpr const char* kVoiceModels[] = {TRV_SINGLE_VOICE};
+#else
+inline constexpr const char* kVoiceModels[] = {"slt", "rms", "kal16"};
+#endif
+
+constexpr bool has_voice_model(std::string_view name) {
+    for (const auto* model : kVoiceModels) {
+        if (name == model) return true;
+    }
+    return false;
+}
+
 struct VoiceSettings {
-    std::string model = "slt";
+    std::string model = kVoiceModels[0];
     std::string preset = "default";
     double speed = 1.0;
     double pitch_semitones = 0.0;

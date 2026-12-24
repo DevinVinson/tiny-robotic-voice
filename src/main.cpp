@@ -1,9 +1,11 @@
-#include "trv/audio_processing.h"
+#include "trv/delivery.h"
 #include "trv/miniaudio_output.h"
 #include "trv/protocol.h"
 #include "trv/speech_engine.h"
 #include "trv/streaming_runtime.h"
+#include "trv/voice_catalog.h"
 #include "trv/voice_settings.h"
+#include "voice_installer.h"
 
 #include <atomic>
 #include <cerrno>
@@ -44,13 +46,37 @@ void signal_handler(int) {
     }
 }
 
+std::string voice_models(const char* separator, bool descriptions = false) {
+    std::string result;
+    for (const auto* model : trv::kVoiceModels) {
+        if (!result.empty()) result += separator;
+        result += model;
+        if (descriptions) {
+            result += (std::string_view(model) == "kal16" || std::string_view(model) == "kal") ? " (diphone)" : " (ClusterGen)";
+        }
+    }
+    return result;
+}
+
+std::string installed_voices(const char* separator) {
+    std::string result;
+    for (const auto& voice : trv::neural_voices()) {
+        if (trv::voice_installed(voice)) result += separator + std::string(voice.id);
+    }
+    return result;
+}
+
 void print_usage() {
     std::cerr << "Usage:\n"
               << "  trv doctor [--json]\n"
               << "  trv say [voice options] <text>\n"
-              << "  trv stream [voice options]\n\n"
+              << "  trv stream [voice options]\n"
+              << "  trv voices [--json]\n"
+              << "  trv voices install <id>\n\n"
               << "Voice options:\n"
-              << "  --model slt|rms|kal16\n"
+              << "  --model " << voice_models("|");
+    for (const auto& voice : trv::neural_voices()) std::cerr << '|' << voice.id;
+    std::cerr << "\n"
               << "  --preset default|warm|tiny|deep|flat\n"
               << "  --speed 0.6..1.8\n"
               << "  --pitch-semitones -12..12\n"
@@ -181,12 +207,23 @@ bool load_voice_settings(const VoiceCliOptions& options, trv::VoiceSettings& set
     return trv::apply_voice_settings_patch(settings, options.patch, error);
 }
 
-bool supported_platform() {
 #if defined(__APPLE__) && defined(__aarch64__)
-    return true;
+constexpr char kPlatform[] = "macOS arm64";
+#elif defined(__linux__) && defined(__x86_64__)
+constexpr char kPlatform[] = "Linux x86_64";
+#elif defined(__linux__) && defined(__aarch64__)
+constexpr char kPlatform[] = "Linux arm64";
 #else
-    return false;
+constexpr char kPlatform[] = "";
 #endif
+
+bool supported_platform() { return kPlatform[0] != 0; }
+
+void print_voice_info() {
+    std::cout << "Speech engine: Flite (prosody + tone DSP)\nDefault model: "
+              << trv::kVoiceModels[0] << " (cmu_us_" << trv::kVoiceModels[0] << ")\n"
+              << "Available models: " << voice_models(", ", true)
+              << installed_voices(", ") << '\n';
 }
 
 int doctor(bool structured) {
@@ -196,13 +233,13 @@ int doctor(bool structured) {
                       << std::endl;
         } else {
             std::cout << "Tiny Robotic Voice\nStatus: unsupported\n"
-                      << "Reason: macOS Apple Silicon is required\n";
+                      << "Reason: Requires macOS arm64 or Linux x86_64/arm64\n";
         }
         return kExitUnsupported;
     }
 
     try {
-        auto speech = trv::make_flite_engine();
+        auto speech = trv::make_speech_engine();
         trv::MiniaudioOutput audio;
         std::string error;
         if (!audio.initialize(speech->sample_rate(), error)) {
@@ -210,22 +247,23 @@ int doctor(bool structured) {
                 std::cout << trv::json_event("doctor", {}, "audio_unavailable", error, false)
                           << std::endl;
             } else {
-                std::cout << "Tiny Robotic Voice\nPlatform: macOS arm64\n"
-                          << "Speech engine: Flite (prosody + tone DSP)\nDefault model: slt (cmu_us_slt)\n"
-                          << "Available models: slt (ClusterGen), rms (ClusterGen), kal16 (diphone)\n"
-                          << "Status: unsupported\nReason: " << error << '\n';
+                std::cout << "Tiny Robotic Voice\nPlatform: " << kPlatform << "\n";
+                print_voice_info();
+                std::cout << "Status: unsupported\nReason: " << error << '\n';
             }
             return kExitAudioUnavailable;
         }
+        const std::string backend = audio.backend_name();
         audio.stop();
         if (structured) {
-            std::cout << R"({"type":"doctor","status":"supported","supported":true,"platform":"macOS arm64","speech_engine":"Flite","default_model":"slt","available_models":["slt","rms","kal16"],"audio_backend":"Core Audio","output_device":"available"})"
+            std::cout << R"({"type":"doctor","status":"supported","supported":true,"platform":")" << kPlatform << R"(","speech_engine":"Flite","default_model":")"
+                      << trv::kVoiceModels[0] << R"(","available_models":[")"
+                      << voice_models("\",\"") << installed_voices("\",\"") << R"("],"audio_backend":")" << backend << R"(","output_device":"available"})"
                       << std::endl;
         } else {
-            std::cout << "Tiny Robotic Voice\nPlatform: macOS arm64\n"
-                      << "Speech engine: Flite (prosody + tone DSP)\nDefault model: slt (cmu_us_slt)\n"
-                      << "Available models: slt (ClusterGen), rms (ClusterGen), kal16 (diphone)\n"
-                      << "Audio backend: Core Audio\nOutput device: available\nStatus: ready\n";
+            std::cout << "Tiny Robotic Voice\nPlatform: " << kPlatform << "\n";
+            print_voice_info();
+            std::cout << "Audio backend: " << backend << "\nOutput device: available\nStatus: ready\n";
         }
         return 0;
     } catch (const std::exception& exception) {
@@ -242,15 +280,19 @@ int doctor(bool structured) {
 
 int say(const std::string& text, const trv::VoiceSettings& settings) {
     if (!supported_platform()) {
-        std::cerr << "trv: macOS Apple Silicon is required.\n";
+        std::cerr << "trv: Requires macOS arm64 or Linux x86_64/arm64.\n";
         return kExitUnsupported;
+    }
+    if (!trv::PhraseChunker::valid_utf8(text)) {
+        std::cerr << "trv: text must be valid UTF-8.\n";
+        return kExitUsage;
     }
     if (text.empty()) {
         std::cerr << "trv: text must not be empty.\n";
         return kExitUsage;
     }
     try {
-        auto speech = trv::make_flite_engine();
+        auto speech = trv::make_speech_engine();
         trv::MiniaudioOutput audio;
         std::string error;
         if (!audio.initialize(speech->sample_rate(), error)) {
@@ -259,16 +301,18 @@ int say(const std::string& text, const trv::VoiceSettings& settings) {
         }
         constexpr std::uint64_t generation = 1;
         audio.set_valid_generation(generation);
-        trv::PcmAudio pcm = speech->synthesize(text, settings);
-        trv::apply_output_gain(pcm, settings);
-        if (pcm.samples.empty() || !audio.enqueue(generation, std::move(pcm))) {
+        if (!trv::queue_say(*speech, audio, generation, text, settings)) {
             std::cerr << "trv: speech could not be queued for playback.\n";
             return kExitInternal;
         }
         while (!audio.is_drained(generation)) {
+            if (audio.failed()) {
+                std::cerr << "trv: audio playback stalled.\n";
+                return kExitAudioUnavailable;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        // Let frames already handed to Core Audio leave the hardware buffer.
+        // Let frames already handed to the device leave the hardware buffer.
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         audio.stop();
         return 0;
@@ -281,12 +325,12 @@ int say(const std::string& text, const trv::VoiceSettings& settings) {
 int stream(const trv::VoiceSettings& settings) {
     if (!supported_platform()) {
         std::cout << trv::json_event("error", {}, "unsupported_environment",
-                                    "macOS Apple Silicon is required.", false)
+                                    "Requires macOS arm64 or Linux x86_64/arm64.", false)
                   << std::endl;
         return kExitUnsupported;
     }
     try {
-        auto speech = trv::make_flite_engine();
+        auto speech = trv::make_speech_engine();
         trv::MiniaudioOutput audio;
         std::string audio_error;
         if (!audio.initialize(speech->sample_rate(), audio_error)) {
@@ -294,6 +338,9 @@ int stream(const trv::VoiceSettings& settings) {
                       << std::endl;
             return kExitAudioUnavailable;
         }
+
+        // Start loading a neural default now, so it is ready for the first session or soon after.
+        (void)speech->ready_model(settings.model);
 
         int signal_pipe[2] = {-1, -1};
         if (::pipe(signal_pipe) != 0) {
@@ -393,6 +440,91 @@ int stream(const trv::VoiceSettings& settings) {
     }
 }
 
+struct BuiltInVoice {
+    const char* id;
+    const char* name;
+    const char* description;
+    const char* gender;
+};
+constexpr BuiltInVoice kBuiltInVoices[] = {
+    {"slt", "SLT (Flite)", "Clear and robotic.", "female"},
+    {"rms", "RMS (Flite)", "Deeper and robotic. Speaks almost at once.", "male"},
+    {"kal16", "Kal16 (Flite)", "Classic robot. The fastest.", "male"},
+    {"kal", "Kal (Flite)", "Classic robot in telephone quality.", "male"},
+};
+
+int voices(bool structured) {
+    // Catalog text is fixed and holds no characters that JSON escapes.
+    const bool runtime = trv::runtime_installed();
+    const auto* download = trv::runtime_download();
+    const std::size_t runtime_bytes = download && !runtime ? download->archive.bytes : 0;
+    bool first = true;
+    if (structured) std::cout << R"({"type":"voices","voices":[)";
+    for (const auto& voice : kBuiltInVoices) {
+        if (!trv::has_voice_model(voice.id)) continue;
+        if (structured) {
+            std::cout << (first ? "" : ",") << R"({"id":")" << voice.id << R"(","name":")"
+                      << voice.name << R"(","description":")" << voice.description
+                      << R"(","gender":")" << voice.gender
+                      << R"(","accent":"en-US","kind":"built_in","installed":true,"download_bytes":0})";
+        } else {
+            std::cout << voice.id << std::string(15 - std::string(voice.id).size(), ' ')
+                      << "built in      " << voice.description << '\n';
+        }
+        first = false;
+    }
+    for (const auto& voice : trv::neural_voices()) {
+        const bool installed = trv::voice_installed(voice);
+        const std::size_t bytes = installed ? 0 : voice.download_bytes() + runtime_bytes;
+        if (structured) {
+            std::cout << (first ? "" : ",") << R"({"id":")" << voice.id << R"(","name":")"
+                      << voice.name << R"(","description":")" << voice.description
+                      << R"(","gender":")" << voice.gender << R"(","accent":")" << voice.accent
+                      << R"(","kind":"neural","installed":)" << (installed ? "true" : "false")
+                      << R"(,"download_bytes":)" << bytes << R"(,"license":")" << voice.license
+                      << R"(","source":")" << voice.source << R"("})";
+        } else {
+            const std::string state =
+                installed ? "installed" : std::to_string((bytes + 500000) / 1000000) + " MB";
+            std::cout << voice.id << std::string(15 - std::string(voice.id).size(), ' ') << state
+                      << std::string(14 - state.size(), ' ') << voice.description << '\n';
+        }
+        first = false;
+    }
+    if (structured) {
+        std::cout << "]}" << std::endl;
+    } else {
+        std::cout << "\nAdd one with: trv voices install <id>\n";
+        if (runtime_bytes) {
+            std::cout << "Sizes include " << (runtime_bytes + 500000) / 1000000
+                      << " MB for ONNX Runtime, downloaded once.\n";
+        }
+    }
+    return 0;
+}
+
+int install(const std::string& id) {
+    if (trv::has_voice_model(id)) {
+        std::cout << id << " is built in.\n";
+        return 0;
+    }
+    const auto* voice = trv::find_neural_voice(id);
+    if (!voice) {
+        std::cerr << "trv: unknown voice '" << id << "'. Run: trv voices\n";
+        return kExitUsage;
+    }
+    // Let Ctrl-C stop an install at any point. The next one clears what it leaves.
+    std::signal(SIGINT, SIG_DFL);
+    std::signal(SIGTERM, SIG_DFL);
+    std::string error;
+    if (!trv::install_voice(*voice, std::cerr, error)) {
+        std::cerr << "trv: " << error << '\n';
+        return kExitInternal;
+    }
+    std::cout << id << " is installed. Try: trv say --model " << id << " \"Hello.\"\n";
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -406,6 +538,11 @@ int main(int argc, char** argv) {
     const std::string command = argv[1];
     if (command == "doctor" && (argc == 2 || (argc == 3 && std::string(argv[2]) == "--json"))) {
         return doctor(argc == 3);
+    }
+    if (command == "voices") {
+        if (argc == 2) return voices(false);
+        if (argc == 3 && std::string(argv[2]) == "--json") return voices(true);
+        if (argc == 4 && std::string(argv[2]) == "install") return install(argv[3]);
     }
     if (command == "say" || command == "stream") {
         const auto options = parse_voice_cli(argc, argv, 2);

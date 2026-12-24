@@ -1,0 +1,37 @@
+name: Headless tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  speech:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        voice: [all, kal16, kal, slt, rms]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: make VOICE=${{ matrix.voice }} all test bench
+      - name: Check synthesis and WAV export
+        shell: bash
+        run: |
+          dir=build
+          if [[ "${{ matrix.voice }}" != all ]]; then dir=build/${{ matrix.voice }}; fi
+          python3 tools/bench/run.py "$dir/trv-bench" --out build/smoke --repeat 1
+  windows-core:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise portable components without POSIX CLI or audio hardware
+        shell: bash
+        run: |
+          gcc -O2 -c third_party/yyjson/yyjson.c -o yyjson.o
+          g++ -std=c++17 -O2 -pthread -Iinclude -Ithird_party/yyjson -c src/{protocol,chunker,text_normalizer,voice_settings,voice_catalog,streaming_runtime,audio_processing}.cpp
+          for suite in core runtime playback; do
+            # Static, because Git Bash can find a different libstdc++ from the compiler's.
+            g++ -std=c++17 -O2 -pthread -static -Iinclude "tests/test_$suite.cpp" *.o -o "$suite.exe"
+            "./$suite.exe"
+          done

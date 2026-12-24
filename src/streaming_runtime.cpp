@@ -1,7 +1,6 @@
 #include "trv/streaming_runtime.h"
 
-#include "trv/audio_processing.h"
-#include "trv/chunker.h"
+#include "trv/delivery.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -149,28 +148,54 @@ struct StreamingRuntime::Impl {
         }
     }
 
+    void cancel_locked() {
+        const auto interrupted_generation = generation;
+        current_generation.fetch_add(1, std::memory_order_acq_rel);
+        audio.set_valid_generation(current_generation.load());
+        owned_text_bytes.fetch_sub(buffer.size(), std::memory_order_relaxed);
+        buffer.clear();
+        const auto removed = jobs.cancel(interrupted_generation);
+        owned_text_bytes.fetch_sub(removed.bytes, std::memory_order_relaxed);
+        outstanding_jobs.fetch_sub(removed.jobs, std::memory_order_release);
+        audio.interrupt();
+        active = false;
+        accepting = false;
+        session.clear();
+    }
+
+    void fail_locked(const std::string& code, const std::string& message) {
+        const auto failed_session = session;
+        cancel_locked();
+        error(code, message, false, failed_session);
+    }
+
     void synthesis_loop() {
         SynthesisJob job;
         while (jobs.pop(job)) {
-            const bool valid_before =
-                job.generation == current_generation.load(std::memory_order_acquire);
-            if (valid_before) {
+            const auto current = [&] {
+                return job.generation == current_generation.load(std::memory_order_acquire);
+            };
+            if (current()) {
                 try {
                     PcmAudio pcm = speech.synthesize(job.text, job.voice);
-                    apply_output_gain(pcm, job.voice);
-                    if (job.generation == current_generation.load(std::memory_order_acquire) &&
-                        !pcm.samples.empty()) {
-                        if (audio.enqueue(job.generation, std::move(pcm))) {
-                            std::lock_guard<std::mutex> lock(state_mutex);
-                            if (active && generation == job.generation && !speaking_emitted) {
-                                speaking_emitted = true;
-                                emit(json_event("speaking", session));
-                            }
+                    const auto on_first_block = [&] {
+                        std::lock_guard<std::mutex> lock(state_mutex);
+                        if (active && current() && !speaking_emitted) {
+                            speaking_emitted = true;
+                            emit(json_event("speaking", session));
+                        }
+                    };
+                    if (current() && !deliver_pcm(audio, job.generation, std::move(pcm),
+                                                  job.voice, on_first_block)) {
+                        std::lock_guard<std::mutex> lock(state_mutex);
+                        if (active && current()) {
+                            fail_locked("audio_unavailable", "Speech could not be queued.");
                         }
                     }
                 } catch (const std::exception& exception) {
-                    if (job.generation == current_generation.load(std::memory_order_acquire)) {
-                        error("synthesis_failed", exception.what(), false, job.session);
+                    std::lock_guard<std::mutex> lock(state_mutex);
+                    if (active && current()) {
+                        fail_locked("synthesis_failed", exception.what());
                     }
                 }
             }
@@ -183,6 +208,9 @@ struct StreamingRuntime::Impl {
         while (!stopping.load(std::memory_order_acquire)) {
             {
                 std::lock_guard<std::mutex> lock(state_mutex);
+                if (active && audio.failed()) {
+                    fail_locked("audio_unavailable", "Audio playback stalled.");
+                }
                 if (active && accepting && !buffer.empty() &&
                     Clock::now() - last_append >= std::chrono::milliseconds(400)) {
                     commit_available_locked(true);
@@ -237,6 +265,8 @@ bool StreamingRuntime::handle(const Command& command) {
                              command.session);
                 return true;
             }
+            // One voice for the whole session: the requested one, or a stand-in while it loads.
+            impl_->current_voice.model = impl_->speech.ready_model(impl_->current_voice.model);
             impl_->generation = impl_->current_generation.fetch_add(1) + 1;
             impl_->audio.set_valid_generation(impl_->generation);
             impl_->active = true;
@@ -253,6 +283,10 @@ bool StreamingRuntime::handle(const Command& command) {
             if (!impl_->active || !impl_->accepting || command.session != impl_->session) {
                 impl_->error("invalid_state", "Append does not match an active receiving session.",
                              true, command.session);
+                return true;
+            }
+            if (!PhraseChunker::valid_utf8(command.text)) {
+                impl_->error("invalid_message", "Text must be valid UTF-8.", true, command.session);
                 return true;
             }
             if (command.text.size() > kMaximumPendingTextBytes -
@@ -287,19 +321,8 @@ bool StreamingRuntime::handle(const Command& command) {
                              command.session);
                 return true;
             }
-            const auto interrupted_generation = impl_->generation;
             const auto interrupted_session = impl_->session;
-            impl_->current_generation.fetch_add(1, std::memory_order_acq_rel);
-            impl_->audio.set_valid_generation(impl_->current_generation.load());
-            impl_->owned_text_bytes.fetch_sub(impl_->buffer.size(), std::memory_order_relaxed);
-            impl_->buffer.clear();
-            const auto removed = impl_->jobs.cancel(interrupted_generation);
-            impl_->owned_text_bytes.fetch_sub(removed.bytes, std::memory_order_relaxed);
-            impl_->outstanding_jobs.fetch_sub(removed.jobs, std::memory_order_release);
-            impl_->audio.interrupt();
-            impl_->active = false;
-            impl_->accepting = false;
-            impl_->session.clear();
+            impl_->cancel_locked();
             impl_->emit(json_event("interrupted", interrupted_session));
             return true;
         }

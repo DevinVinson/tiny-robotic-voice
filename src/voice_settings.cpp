@@ -1,5 +1,7 @@
 #include "trv/voice_settings.h"
 
+#include "trv/voice_catalog.h"
+
 #include "yyjson.h"
 
 #include <cmath>
@@ -15,10 +17,6 @@ using DocPtr = std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)>;
 bool known_property(std::string_view key) {
     return key == "model" || key == "preset" || key == "speed" ||
            key == "pitch_semitones" || key == "expression" || key == "gain_db";
-}
-
-bool model(const std::string& name) {
-    return name == "slt" || name == "rms" || name == "kal16";
 }
 
 bool number(yyjson_val* object, const char* key, std::optional<double>& output,
@@ -89,8 +87,21 @@ bool apply_voice_settings_patch(VoiceSettings& settings, const VoiceSettingsPatc
         error = "Unknown voice preset. Expected default, warm, tiny, deep, or flat.";
         return false;
     }
-    if (patch.model && !model(*patch.model)) {
-        error = "Unknown voice model. Expected slt, rms, or kal16.";
+    const NeuralVoice* neural = patch.model ? find_neural_voice(*patch.model) : nullptr;
+    if (neural && !voice_installed(*neural)) {
+        error = "Voice '" + *patch.model + "' is not installed. Run: trv voices install " +
+                *patch.model;
+        return false;
+    }
+    if (patch.model && !neural && !has_voice_model(*patch.model)) {
+        error = "Voice model unavailable. Available models:";
+        for (const auto* model : kVoiceModels) {
+            error += " ";
+            error += model;
+        }
+        for (const auto& voice : neural_voices()) {
+            if (voice_installed(voice)) error += std::string(" ") + voice.id;
+        }
         return false;
     }
     if (patch.model) settings.model = *patch.model;

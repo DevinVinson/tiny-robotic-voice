@@ -8,7 +8,8 @@ files are retained alongside their sources.
 - Revision: `6c9f20dc915b17f5619340069889db0aa007fcdc`
 - Source: <https://github.com/festvox/flite>
 - Use: speech core, US English frontend, CMU lexicon, `cmu_us_slt` ClusterGen
-  voice, `cmu_us_rms` ClusterGen voice, and `cmu_us_kal16` diphone voice
+  voice, `cmu_us_rms` ClusterGen voice, and `cmu_us_kal16` diphone voice.
+  The experimental single-voice Kal build uses `cmu_us_kal` instead.
 - License text: [`third_party/flite/COPYING`](third_party/flite/COPYING)
 - Local configuration: built with `--with-audio=none --with-langvox=ben`.
 - Local modifications (marked with `TRV modification` in source):
@@ -31,6 +32,23 @@ Robotic Voice is an independent utility that uses Flite as a library.
 - License text: [`third_party/miniaudio/LICENSE`](third_party/miniaudio/LICENSE)
 
 Tiny Robotic Voice uses miniaudio under its MIT No Attribution option.
+
+## ONNX Runtime
+
+- Version: 1.32.0
+- Source: <https://github.com/microsoft/onnxruntime>
+- Use: C API headers only, unmodified. `trv voices install` downloads the library itself
+  from the project's release, with its license and notices.
+- License text: [`third_party/onnxruntime/LICENSE`](third_party/onnxruntime/LICENSE)
+
+## Downloadable voices
+
+These are not part of this repository or its builds. `trv voices install` fetches them
+from their authors.
+
+- Eleanor: [Kitten TTS 2 Pico](https://huggingface.co/KittenML/kitten-tts-2-pico), Apache-2.0
+- Heart: [mesm-tts](https://huggingface.co/mesmertech/mesm-tts), Apache-2.0
+- Paradee Heart: [Paradee 8M v1.3](https://huggingface.co/sahilmahendrakar/Paradee-8M-v1.3), Apache-2.0
 
 ## yyjson
 

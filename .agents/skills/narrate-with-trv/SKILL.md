@@ -16,6 +16,10 @@ Use TRV to make progress audible while completing the user's actual task.
 
 Use `./build/trv say "<message>"` from the repository root. If the executable is missing, build it with `make` before beginning narration.
 
+## Choosing a voice
+
+The built-in voices work at once, so start talking with one: `--model rms` is the quickest to understand. `./build/trv voices --json` lists the others with their size and licence. If the user wants a more natural voice, tell them the download size and, once they agree, run `./build/trv voices install eleanor` in the background while you keep narrating with `rms`. Then pass `--model eleanor`. `heart` is smaller and quicker, and `paradee-heart` sits between the two.
+
 TRV automatically uses a `.trv.json` file in that repository root, so a repo can
 give all agent narration a consistent voice. Respect that configuration. Use
 `--config <path>` only when the user asks for another saved voice, or voice flags

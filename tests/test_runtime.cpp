@@ -1,10 +1,13 @@
 #include "trv/streaming_runtime.h"
+#include "trv/delivery.h"
+#include "../src/playback_queue.h"
 
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <iostream>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -104,9 +107,189 @@ bool wait_for_event(std::mutex& mutex, const std::vector<std::string>& events,
     return false;
 }
 
+class NumberedSpeech final : public trv::SpeechEngine {
+public:
+    int sample_rate() const override { return 8000; }
+
+    trv::PcmAudio synthesize(const std::string& text, const trv::VoiceSettings&) override {
+        if (text == "throw") throw std::runtime_error("synthetic failure");
+        if (text.size() > trv::PhraseChunker::kHardMaximum) {
+            throw std::runtime_error("unbounded synthesis input");
+        }
+        received += text;
+        trv::PcmAudio pcm;
+        pcm.sample_rate = sample_rate();
+        // Expand one very short input beyond the physical sink's 20-second limit.
+        const std::size_t count = text == "123" ? 160001 : text.size() * 181;
+        for (std::size_t n = 0; n < count; ++n) {
+            pcm.samples.push_back(static_cast<int16_t>(1 + expected.size() % 30000));
+            expected.push_back(pcm.samples.back());
+        }
+        return pcm;
+    }
+
+    std::string received;
+    std::vector<int16_t> expected;
+};
+
+// Exercise the production queue with an immediate virtual consumer. Freezing
+// generation one lets us test replacement during a blocked second slice.
+class TinyAudio final : public trv::AudioSink {
+public:
+    std::size_t maximum_block_frames() const override { return 97; }
+    bool enqueue(std::uint64_t generation, trv::PcmAudio pcm) override {
+        if (reject || !queue.write(generation, pcm)) return false;
+        if (!(freeze_first && generation == 1)) {
+            const auto offset = played.size();
+            played.resize(offset + pcm.frame_count());
+            // A callback may miss the queue lock during a maintenance poll.
+            // Retry that silent callback. Synthetic samples are all nonzero.
+            for (int attempt = 0; attempt < 100; ++attempt) {
+                queue.read(played.data() + offset, pcm.frame_count());
+                if (played[offset]) return true;
+                std::this_thread::yield();
+            }
+            return false;
+        }
+        return true;
+    }
+    void set_valid_generation(std::uint64_t gen) override { queue.set_generation(gen); }
+    void interrupt() override { queue.interrupt(); }
+    bool is_drained(std::uint64_t gen) const override { return queue.drained(gen); }
+    bool failed() const override { return queue.failed(); }
+
+    trv::PlaybackQueue queue{97, 8000, 500ms};
+    bool freeze_first = false;
+    bool reject = false;
+    std::vector<int16_t> played;
+};
+
+bool test_delivery() {
+    std::string long_text;
+    for (int i = 0; i < 50; ++i) long_text += "one two three four ";
+    long_text += "five.";
+    for (const auto& text : {long_text, std::string("123")}) {
+        NumberedSpeech speech;
+        TinyAudio audio;
+        audio.set_valid_generation(1);
+        if (!trv::queue_say(speech, audio, 1, text, {}) ||
+            speech.received != text || audio.played != speech.expected) return false;
+
+        NumberedSpeech stream_speech;
+        TinyAudio stream_audio;
+        std::mutex mutex;
+        std::vector<std::string> events;
+        trv::StreamingRuntime runtime(stream_speech, stream_audio, [&](const std::string& event) {
+            std::lock_guard<std::mutex> lock(mutex);
+            events.push_back(event);
+        });
+        runtime.start_workers();
+        runtime.handle(command(trv::CommandType::Start, "long"));
+        runtime.handle(command(trv::CommandType::Append, "long", text));
+        runtime.handle(command(trv::CommandType::Finish, "long"));
+        const bool done = wait_for_event(mutex, events, "\"type\":\"finished\"");
+        runtime.shutdown(false);
+        if (!done || stream_speech.received != text || stream_audio.played != stream_speech.expected ||
+            events.size() != 4 || events[1].find("\"accepted\"") == std::string::npos ||
+            events[2].find("\"speaking\"") == std::string::npos) return false;
+    }
+    return true;
+}
+
+bool test_failed_turns() {
+    for (std::string mode : {"interrupt", "throw", "reject", "stall"}) {
+        NumberedSpeech speech;
+        TinyAudio audio;
+        audio.freeze_first = mode == "interrupt" || mode == "stall";
+        audio.reject = mode == "reject";
+        std::mutex mutex;
+        std::vector<std::string> events;
+        trv::StreamingRuntime runtime(speech, audio, [&](const std::string& event) {
+            std::lock_guard<std::mutex> lock(mutex);
+            events.push_back(event);
+        });
+        runtime.start_workers();
+        runtime.handle(command(trv::CommandType::Start, "old"));
+        runtime.handle(command(trv::CommandType::Append, "old", mode));
+        runtime.handle(command(trv::CommandType::Finish, "old"));
+        if (mode == "interrupt") {
+            if (!wait_for_event(mutex, events, "\"speaking\"")) return false;
+            runtime.handle(command(trv::CommandType::Interrupt, "old"));
+            if (!wait_for_event(mutex, events, "\"interrupted\"")) return false;
+        } else if (!wait_for_event(mutex, events,
+                                   mode == "throw" ? "\"synthesis_failed\"" : "\"audio_unavailable\"")) {
+            return false;
+        }
+        if (mode == "reject") audio.reject = false;
+        runtime.handle(command(trv::CommandType::Start, "new"));
+        runtime.handle(command(trv::CommandType::Append, "new", "Done!"));
+        runtime.handle(command(trv::CommandType::Finish, "new"));
+        const bool finished = wait_for_event(mutex, events, "\"finished\"");
+        runtime.shutdown(false);
+        if (!finished || audio.played.size() != 5 * 181) return false;
+        for (const auto& event : events) {
+            if (event.find("\"finished\"") != std::string::npos &&
+                event.find("\"old\"") != std::string::npos) return false;
+        }
+    }
+    return true;
+}
+
+// A voice that loads during the first session must not take over halfway through it.
+bool test_stand_in() {
+    class LoadingSpeech final : public trv::SpeechEngine {
+    public:
+        int sample_rate() const override { return 8000; }
+        std::string ready_model(const std::string& model) override {
+            return loaded ? model : trv::kVoiceModels[0];
+        }
+        trv::PcmAudio synthesize(const std::string&, const trv::VoiceSettings& voice) override {
+            loaded = true;
+            models.push_back(voice.model);
+            return {8000, 1, std::vector<int16_t>(80, 100)};
+        }
+        std::atomic<bool> loaded{false};
+        std::vector<std::string> models;
+    } speech;
+    RecordingAudio audio;
+    std::mutex mutex;
+    std::vector<std::string> events;
+    trv::VoiceSettings voice;
+    voice.model = "wanted";
+    trv::StreamingRuntime runtime(speech, audio, [&](const std::string& event) {
+        std::lock_guard<std::mutex> lock(mutex);
+        events.push_back(event);
+    }, voice);
+    runtime.start_workers();
+    for (const std::string session : {"one", "two"}) {
+        runtime.handle(command(trv::CommandType::Start, session));
+        runtime.handle(command(trv::CommandType::Append, session,
+                               "This first sentence is long enough to speak by itself. "
+                               "This second sentence is long enough to speak by itself too."));
+        runtime.handle(command(trv::CommandType::Finish, session));
+        if (!wait_for_event(mutex, events, "\"type\":\"finished\",\"session\":\"" + session)) return false;
+    }
+    runtime.shutdown(false);
+    const std::string stand_in = trv::kVoiceModels[0];
+    const std::size_t half = speech.models.size() / 2;
+    if (half < 2) return false;
+    for (std::size_t i = 0; i < speech.models.size(); ++i) {
+        if (speech.models[i] != (i < half ? stand_in : "wanted")) return false;
+    }
+    return events.front().find("\"model\":\"" + stand_in + "\"") != std::string::npos;
+}
+
 }  // namespace
 
 int main() {
+    if (!test_stand_in()) {
+        std::cerr << "stand-in voice test failed\n";
+        return 1;
+    }
+    if (!test_delivery() || !test_failed_turns()) {
+        std::cerr << "bounded delivery or failure recovery test failed\n";
+        return 1;
+    }
     {
         BlockingSpeech speech;
         RecordingAudio audio;
@@ -125,7 +308,7 @@ int main() {
         speech.wait_until_entered();
         runtime.handle(command(trv::CommandType::Interrupt, "A"));
         auto replacement = command(trv::CommandType::Start, "B");
-        replacement.voice.model = "rms";
+        replacement.voice.model = trv::has_voice_model("rms") ? "rms" : trv::kVoiceModels[0];
         replacement.voice.preset = "deep";
         replacement.voice.speed = 1.2;
         runtime.handle(replacement);
@@ -149,7 +332,7 @@ int main() {
         {
             std::lock_guard<std::mutex> lock(speech.mutex);
             replacement_voice_applied = speech.voices.size() >= 2 &&
-                speech.voices.back().model == "rms" &&
+                speech.voices.back().model == replacement.voice.model &&
                 speech.voices.back().preset == "deep" &&
                 speech.voices.back().speed == 1.2;
         }

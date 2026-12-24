@@ -19,6 +19,8 @@ public:
 
     bool initialize(int sample_rate, std::string& error);
     void stop();
+    [[nodiscard]] const char* backend_name() const;
+    [[nodiscard]] bool failed() const override;
     bool enqueue(std::uint64_t generation, PcmAudio audio) override;
     void set_valid_generation(std::uint64_t generation) override;
     void interrupt() override;
