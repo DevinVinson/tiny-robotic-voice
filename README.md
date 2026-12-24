@@ -10,8 +10,8 @@ Local streaming text-to-speech for AI agents.
 - Interrupts obsolete speech cleanly without restarting the process
 - Keeps text and audio memory bounded
 
-Supported: **macOS on Apple Silicon**. The bundled voices are English-focused
-and intentionally robotic.
+Primary platform is **macOS on Apple Silicon**. Linux x86-64 and arm64 builds
+are experimental. The bundled voices are English-focused and intentionally robotic.
 
 ## Quick start
 
@@ -28,6 +28,25 @@ make
 The repository vendors pinned source revisions of Flite, miniaudio, and yyjson.
 Building does not download dependencies, models, or voices. Flite is configured
 without its own audio layer; TRV sends its in-memory PCM directly to miniaudio.
+
+## Compact builds
+
+Keep the standard executable or build just one voice into a separate binary.
+Kal16 is the fast diphone option. Experimental Kal uses 8 kHz speech for a
+smaller executable and a narrower frequency range. SLT and RMS are also
+available individually.
+
+```sh
+make VOICE=kal16 all test
+./build/kal16/trv say --no-config "The tests passed."
+make VOICE=kal all test
+./build/kal/trv doctor --json
+```
+
+The selected voice becomes the default for that binary. A configuration or
+session requesting an omitted model returns an error. The standard build
+still defaults to SLT and includes RMS and Kal16. See the
+[headless benchmark](tools/bench/README.md) for WAV comparisons and timings.
 
 ## Streaming
 
@@ -156,6 +175,12 @@ never silently dropped. The reader remains available for `interrupt` and
 TRV has no telemetry and makes no network requests. Streamed text is parsed as a
 JSON string and passed only to the speech engine. It never becomes a command,
 option, filename, lifecycle instruction, or log message.
+
+Both `say` and `stream` split long text at UTF-8 boundaries and send at most
+40 ms of PCM per write. Short exclamations such as “Done!” can commit immediately.
+A trailing numeric period can wait for more digits until idle or finish, subject
+to the phrase limit. A stalled device with pending frames fails after five seconds
+without progress. Failed turns emit an error and do not emit `finished`.
 
 ## Development and acceptance
 

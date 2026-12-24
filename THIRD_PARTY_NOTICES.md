@@ -8,7 +8,8 @@ files are retained alongside their sources.
 - Revision: `6c9f20dc915b17f5619340069889db0aa007fcdc`
 - Source: <https://github.com/festvox/flite>
 - Use: speech core, US English frontend, CMU lexicon, `cmu_us_slt` ClusterGen
-  voice, `cmu_us_rms` ClusterGen voice, and `cmu_us_kal16` diphone voice
+  voice, `cmu_us_rms` ClusterGen voice, and `cmu_us_kal16` diphone voice.
+  The experimental single-voice Kal build uses `cmu_us_kal` instead.
 - License text: [`third_party/flite/COPYING`](third_party/flite/COPYING)
 - Local configuration: built with `--with-audio=none --with-langvox=ben`.
 - Local modifications (marked with `TRV modification` in source):

@@ -1,4 +1,4 @@
-#include "trv/audio_processing.h"
+#include "trv/delivery.h"
 #include "trv/miniaudio_output.h"
 #include "trv/protocol.h"
 #include "trv/speech_engine.h"
@@ -44,13 +44,25 @@ void signal_handler(int) {
     }
 }
 
+std::string voice_models(const char* separator, bool descriptions = false) {
+    std::string result;
+    for (const auto* model : trv::kVoiceModels) {
+        if (!result.empty()) result += separator;
+        result += model;
+        if (descriptions) {
+            result += (std::string_view(model) == "kal16" || std::string_view(model) == "kal") ? " (diphone)" : " (ClusterGen)";
+        }
+    }
+    return result;
+}
+
 void print_usage() {
     std::cerr << "Usage:\n"
               << "  trv doctor [--json]\n"
               << "  trv say [voice options] <text>\n"
               << "  trv stream [voice options]\n\n"
               << "Voice options:\n"
-              << "  --model slt|rms|kal16\n"
+              << "  --model " << voice_models("|") << '\n'
               << "  --preset default|warm|tiny|deep|flat\n"
               << "  --speed 0.6..1.8\n"
               << "  --pitch-semitones -12..12\n"
@@ -181,12 +193,22 @@ bool load_voice_settings(const VoiceCliOptions& options, trv::VoiceSettings& set
     return trv::apply_voice_settings_patch(settings, options.patch, error);
 }
 
-bool supported_platform() {
 #if defined(__APPLE__) && defined(__aarch64__)
-    return true;
+constexpr char kPlatform[] = "macOS arm64";
+#elif defined(__linux__) && defined(__x86_64__)
+constexpr char kPlatform[] = "Linux x86_64";
+#elif defined(__linux__) && defined(__aarch64__)
+constexpr char kPlatform[] = "Linux arm64";
 #else
-    return false;
+constexpr char kPlatform[] = "";
 #endif
+
+bool supported_platform() { return kPlatform[0] != 0; }
+
+void print_voice_info() {
+    std::cout << "Speech engine: Flite (prosody + tone DSP)\nDefault model: "
+              << trv::kVoiceModels[0] << " (cmu_us_" << trv::kVoiceModels[0] << ")\n"
+              << "Available models: " << voice_models(", ", true) << '\n';
 }
 
 int doctor(bool structured) {
@@ -196,7 +218,7 @@ int doctor(bool structured) {
                       << std::endl;
         } else {
             std::cout << "Tiny Robotic Voice\nStatus: unsupported\n"
-                      << "Reason: macOS Apple Silicon is required\n";
+                      << "Reason: Requires macOS arm64 or Linux x86_64/arm64\n";
         }
         return kExitUnsupported;
     }
@@ -210,22 +232,23 @@ int doctor(bool structured) {
                 std::cout << trv::json_event("doctor", {}, "audio_unavailable", error, false)
                           << std::endl;
             } else {
-                std::cout << "Tiny Robotic Voice\nPlatform: macOS arm64\n"
-                          << "Speech engine: Flite (prosody + tone DSP)\nDefault model: slt (cmu_us_slt)\n"
-                          << "Available models: slt (ClusterGen), rms (ClusterGen), kal16 (diphone)\n"
-                          << "Status: unsupported\nReason: " << error << '\n';
+                std::cout << "Tiny Robotic Voice\nPlatform: " << kPlatform << "\n";
+                print_voice_info();
+                std::cout << "Status: unsupported\nReason: " << error << '\n';
             }
             return kExitAudioUnavailable;
         }
+        const std::string backend = audio.backend_name();
         audio.stop();
         if (structured) {
-            std::cout << R"({"type":"doctor","status":"supported","supported":true,"platform":"macOS arm64","speech_engine":"Flite","default_model":"slt","available_models":["slt","rms","kal16"],"audio_backend":"Core Audio","output_device":"available"})"
+            std::cout << R"({"type":"doctor","status":"supported","supported":true,"platform":")" << kPlatform << R"(","speech_engine":"Flite","default_model":")"
+                      << trv::kVoiceModels[0] << R"(","available_models":[")"
+                      << voice_models("\",\"") << R"("],"audio_backend":")" << backend << R"(","output_device":"available"})"
                       << std::endl;
         } else {
-            std::cout << "Tiny Robotic Voice\nPlatform: macOS arm64\n"
-                      << "Speech engine: Flite (prosody + tone DSP)\nDefault model: slt (cmu_us_slt)\n"
-                      << "Available models: slt (ClusterGen), rms (ClusterGen), kal16 (diphone)\n"
-                      << "Audio backend: Core Audio\nOutput device: available\nStatus: ready\n";
+            std::cout << "Tiny Robotic Voice\nPlatform: " << kPlatform << "\n";
+            print_voice_info();
+            std::cout << "Audio backend: " << backend << "\nOutput device: available\nStatus: ready\n";
         }
         return 0;
     } catch (const std::exception& exception) {
@@ -242,8 +265,12 @@ int doctor(bool structured) {
 
 int say(const std::string& text, const trv::VoiceSettings& settings) {
     if (!supported_platform()) {
-        std::cerr << "trv: macOS Apple Silicon is required.\n";
+        std::cerr << "trv: Requires macOS arm64 or Linux x86_64/arm64.\n";
         return kExitUnsupported;
+    }
+    if (!trv::PhraseChunker::valid_utf8(text)) {
+        std::cerr << "trv: text must be valid UTF-8.\n";
+        return kExitUsage;
     }
     if (text.empty()) {
         std::cerr << "trv: text must not be empty.\n";
@@ -259,16 +286,18 @@ int say(const std::string& text, const trv::VoiceSettings& settings) {
         }
         constexpr std::uint64_t generation = 1;
         audio.set_valid_generation(generation);
-        trv::PcmAudio pcm = speech->synthesize(text, settings);
-        trv::apply_output_gain(pcm, settings);
-        if (pcm.samples.empty() || !audio.enqueue(generation, std::move(pcm))) {
+        if (!trv::queue_say(*speech, audio, generation, text, settings)) {
             std::cerr << "trv: speech could not be queued for playback.\n";
             return kExitInternal;
         }
         while (!audio.is_drained(generation)) {
+            if (audio.failed()) {
+                std::cerr << "trv: audio playback stalled.\n";
+                return kExitAudioUnavailable;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        // Let frames already handed to Core Audio leave the hardware buffer.
+        // Let frames already handed to the device leave the hardware buffer.
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         audio.stop();
         return 0;
@@ -281,7 +310,7 @@ int say(const std::string& text, const trv::VoiceSettings& settings) {
 int stream(const trv::VoiceSettings& settings) {
     if (!supported_platform()) {
         std::cout << trv::json_event("error", {}, "unsupported_environment",
-                                    "macOS Apple Silicon is required.", false)
+                                    "Requires macOS arm64 or Linux x86_64/arm64.", false)
                   << std::endl;
         return kExitUnsupported;
     }

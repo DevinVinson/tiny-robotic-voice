@@ -120,10 +120,6 @@ void shape_speech_audio(PcmAudio& audio, const VoiceSettings& settings, Boundary
 
     const double sr = static_cast<double>(audio.sample_rate);
     std::vector<double> signal(audio.samples.size());
-    for (std::size_t i = 0; i < audio.samples.size(); ++i) {
-        signal[i] = static_cast<double>(audio.samples[i]) / 32768.0;
-    }
-
     // Build a 5-stage studio tone chain tuned per Flite voice model.
     Biquad hpf = Biquad::high_pass(sr, 78.0, 0.7071);
     Biquad warmth;
@@ -131,12 +127,13 @@ void shape_speech_audio(PcmAudio& audio, const VoiceSettings& settings, Boundary
     Biquad debuzz;
     Biquad air_rolloff;
 
-    if (settings.model == "kal16") {
+    if (settings.model == "kal16" || settings.model == "kal") {
         // Diphone voice: add warm body and aggressively smooth the 3.5 kHz LPC buzz.
         warmth = Biquad::peaking(sr, 210.0, 0.85, 2.5);
         presence = Biquad::peaking(sr, 1900.0, 1.15, 1.1);
         debuzz = Biquad::peaking(sr, 3550.0, 1.25, -4.0);
-        air_rolloff = Biquad::high_shelf(sr, 5200.0, 0.75, -4.5);
+        // The 8 kHz diphone build has no content above 4 kHz.
+        if (sr > 10400.0) air_rolloff = Biquad::high_shelf(sr, 5200.0, 0.75, -4.5);
     } else if (settings.model == "rms") {
         // Male ClusterGen: clarify consonants around 2.1 kHz and tame MLSA buzz around 3.6 kHz.
         warmth = Biquad::peaking(sr, 165.0, 1.0, 1.2);
@@ -151,14 +148,6 @@ void shape_speech_audio(PcmAudio& audio, const VoiceSettings& settings, Boundary
         air_rolloff = Biquad::high_shelf(sr, 5700.0, 0.75, -2.6);
     }
 
-    for (double& x : signal) {
-        x = hpf.process(x);
-        x = warmth.process(x);
-        x = presence.process(x);
-        x = debuzz.process(x);
-        x = air_rolloff.process(x);
-    }
-
     // Locate active speech boundaries so excessive Flite silence padding can be replaced
     // with consistent, punctuation-aware breath pauses.
     constexpr double kSilenceThreshold = 0.0075;
@@ -168,6 +157,12 @@ void shape_speech_audio(PcmAudio& audio, const VoiceSettings& settings, Boundary
     std::size_t active_count = 0;
 
     for (std::size_t i = 0; i < signal.size(); ++i) {
+        double x = static_cast<double>(audio.samples[i]) / 32768.0;
+        x = hpf.process(x);
+        x = warmth.process(x);
+        x = presence.process(x);
+        x = debuzz.process(x);
+        signal[i] = air_rolloff.process(x);
         const double mag = std::abs(signal[i]);
         if (mag >= kSilenceThreshold) {
             if (first_active == signal.size()) {

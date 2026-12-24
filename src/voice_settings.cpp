@@ -17,10 +17,6 @@ bool known_property(std::string_view key) {
            key == "pitch_semitones" || key == "expression" || key == "gain_db";
 }
 
-bool model(const std::string& name) {
-    return name == "slt" || name == "rms" || name == "kal16";
-}
-
 bool number(yyjson_val* object, const char* key, std::optional<double>& output,
             double minimum, double maximum, std::string& error) {
     yyjson_val* value = yyjson_obj_get(object, key);
@@ -89,8 +85,12 @@ bool apply_voice_settings_patch(VoiceSettings& settings, const VoiceSettingsPatc
         error = "Unknown voice preset. Expected default, warm, tiny, deep, or flat.";
         return false;
     }
-    if (patch.model && !model(*patch.model)) {
-        error = "Unknown voice model. Expected slt, rms, or kal16.";
+    if (patch.model && !has_voice_model(*patch.model)) {
+        error = "Voice model unavailable. Available models:";
+        for (const auto* model : kVoiceModels) {
+            error += " ";
+            error += model;
+        }
         return false;
     }
     if (patch.model) settings.model = *patch.model;

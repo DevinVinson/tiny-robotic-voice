@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -18,6 +19,8 @@ struct PcmAudio {
 class AudioSink {
 public:
     virtual ~AudioSink() = default;
+    [[nodiscard]] virtual std::size_t maximum_block_frames() const { return 640; }
+    [[nodiscard]] virtual bool failed() const { return false; }
     virtual bool enqueue(std::uint64_t generation, PcmAudio audio) = 0;
     virtual void set_valid_generation(std::uint64_t generation) = 0;
     virtual void interrupt() = 0;

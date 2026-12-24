@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -20,15 +21,18 @@ void expect(bool condition, const char* message) {
     }
 }
 
+// Exercise switching away from SLT in full builds and the sole voice in compact builds.
+const std::string test_model = trv::has_voice_model("rms") ? "rms" : trv::kVoiceModels[0];
+
 void test_protocol() {
     auto start = trv::parse_command(R"({"type":"start","session":"response-1"})");
     expect(start.command && start.command->type == trv::CommandType::Start,
            "start command parses");
 
     auto voiced_start = trv::parse_command(
-        R"({"type":"start","session":"voice","voice":{"model":"rms","preset":"deep","speed":1.2}})"
+        R"({"type":"start","session":"voice","voice":{"model":")" + test_model + R"(","preset":"deep","speed":1.2}})"
     );
-    expect(voiced_start.command && voiced_start.command->voice.model == "rms" &&
+    expect(voiced_start.command && voiced_start.command->voice.model == test_model &&
                voiced_start.command->voice.preset == "deep" &&
                voiced_start.command->voice.speed == 1.2,
            "start voice settings parse");
@@ -65,14 +69,21 @@ void test_protocol() {
 
 void test_voice_settings() {
     const auto parsed = trv::parse_voice_settings_json(
-        R"({"model":"rms","preset":"tiny","speed":1.25,"pitch_semitones":3,"expression":0.5,"gain_db":-2})");
+        R"({"model":")" + test_model + R"(","preset":"tiny","speed":1.25,"pitch_semitones":3,"expression":0.5,"gain_db":-2})");
     expect(parsed.settings.has_value(), "valid voice configuration parses");
     trv::VoiceSettings settings;
+    expect(settings.model == trv::kVoiceModels[0], "default model is linked");
+    for (const auto* model : {"slt", "rms", "kal16", "kal"}) {
+        const auto parsed_model = trv::parse_voice_settings_json(
+            std::string(R"({"model":")") + model + R"("})");
+        expect(parsed_model.settings.has_value() == trv::has_voice_model(model),
+               "only linked models may be requested");
+    }
     std::string error;
     expect(parsed.settings &&
                trv::apply_voice_settings_patch(settings, *parsed.settings, error),
            "voice configuration applies");
-    expect(settings.model == "rms" && settings.preset == "tiny" &&
+    expect(settings.model == test_model && settings.preset == "tiny" &&
                settings.speed == 1.25 &&
                settings.pitch_semitones == 3.0 && settings.expression == 0.5 &&
                settings.gain_db == -2.0,
@@ -80,17 +91,17 @@ void test_voice_settings() {
 
     trv::VoiceSettingsPatch warm;
     warm.preset = "warm";
-    warm.model = "slt";
+    warm.model = trv::kVoiceModels[0];
     expect(trv::apply_voice_settings_patch(settings, warm, error) &&
-               settings.model == "slt" && settings.preset == "warm" &&
+               settings.model == trv::kVoiceModels[0] && settings.preset == "warm" &&
                settings.expression > 1.0,
-           "warm preset and slt model apply");
+           "warm preset and default model apply");
 
     trv::VoiceSettingsPatch flat;
     flat.preset = "flat";
-    flat.model = "rms";
+    flat.model = test_model;
     expect(trv::apply_voice_settings_patch(settings, flat, error) &&
-               settings.model == "rms" && settings.preset == "flat",
+               settings.model == test_model && settings.preset == "flat",
            "presets preserve the selected model");
 
     expect(!trv::parse_voice_settings_json(R"({"speed":2.5})").settings,
@@ -114,7 +125,7 @@ void test_voice_settings() {
     const auto event = trv::json_event("ready", {}, {}, {}, false, std::nullopt,
                                        std::nullopt, &settings);
     expect(event.find("\"voice\"") != std::string::npos &&
-               event.find("\"model\":\"rms\"") != std::string::npos &&
+               event.find("\"model\":\"" + test_model + "\"") != std::string::npos &&
                event.find("\"gain_db\":6.0") != std::string::npos,
            "events expose effective voice settings");
 }
@@ -149,6 +160,46 @@ void test_chunker() {
            "short fragment waits while generation is active");
     expect(trv::PhraseChunker::next_chunk_bytes("short fragment", true) == 14,
            "idle or finish flush emits short fragment");
+
+    using Chunker = trv::PhraseChunker;
+    expect(Chunker::next_chunk_bytes("Done!", false) == 5,
+           "short acknowledgement commits immediately");
+    for (const std::string prefix : {"The result was exactly 3.", "Please upgrade now to v1."}) {
+        expect(Chunker::next_chunk_bytes(prefix, false) == 0 &&
+                   Chunker::next_chunk_bytes(prefix, true) == prefix.size(),
+               "ambiguous trailing period waits for context or flush");
+        const auto whole = prefix + "14 seconds.";
+        expect(Chunker::next_chunk_bytes(whole, false) == whole.size(),
+               "split decimal stays in the same phrase");
+    }
+    for (const std::string bad : {"\x80", "\xc0\x80", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xe2\x82"}) {
+        expect(!Chunker::valid_utf8(bad), "invalid UTF-8 is rejected");
+    }
+    auto verify_chunks = [](const std::string& input) {
+        std::string_view rest(input);
+        while (!rest.empty()) {
+            for (bool force : {false, true}) {
+                const auto n = Chunker::next_chunk_bytes(rest, force);
+                if (n > Chunker::kHardMaximum || n > rest.size() ||
+                    (!n && (force || rest.size() >= Chunker::kHardMaximum)) ||
+                    !Chunker::valid_utf8(rest.substr(0, n))) {
+                    expect(false, "each chunk is bounded, UTF-8 safe and makes progress");
+                    return;
+                }
+                if (force) rest.remove_prefix(n);
+            }
+        }
+    };
+    for (int n : {177, 178, 179, 180, 181, 220}) {
+        for (const auto* tail : {"éxx", "€xx", "🤖xx", ".", "\n"}) {
+            verify_chunks(std::string(n, 'a') + tail + std::string(200, ' '));
+        }
+    }
+    std::mt19937 rng(42);
+    const std::vector<std::string> tokens{"x", "é", "€", "🤖", " ", ". ", ",", "\n"};
+    std::string mixed;
+    for (int i = 0; i < 5000; ++i) mixed += tokens[rng() % tokens.size()];
+    verify_chunks(mixed);
 
     const std::string abbrev = "Ask Dr. Smith about v1.2 soon. Then ship it.";
     const auto abbrev_cut = trv::PhraseChunker::next_chunk_bytes(abbrev, false);

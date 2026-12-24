@@ -16,6 +16,6 @@ public:
                                 const VoiceSettings& settings) = 0;
 };
 
-std::unique_ptr<SpeechEngine> make_flite_engine();
+std::unique_ptr<SpeechEngine> make_flite_engine(bool shape_audio = true);
 
 }  // namespace trv

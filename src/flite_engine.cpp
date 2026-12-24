@@ -10,6 +10,8 @@ extern "C" {
 #include "cst_utt_utils.h"
 #include "flite.h"
 
+cst_voice* register_cmu_us_kal(const char* voxdir);
+void unregister_cmu_us_kal(cst_voice* voice);
 cst_voice* register_cmu_us_kal16(const char* voxdir);
 void unregister_cmu_us_kal16(cst_voice* voice);
 cst_voice* register_cmu_us_rms(const char* voxdir);
@@ -444,51 +446,30 @@ VoiceProfile profile_for(const std::string& model) {
     if (model == "rms") {
         return {0.96, 24.0};
     }
-    return {1.02, 11.5};  // kal16
+    return {1.02, 11.5};  // diphone
 }
 
 class FliteEngine final : public SpeechEngine {
 public:
-    FliteEngine() {
+    explicit FliteEngine(bool shape_audio) : shape_audio_(shape_audio) {
         flite_init();
-        try {
-            kal16_voice_ = register_cmu_us_kal16(nullptr);
-            if (!kal16_voice_) {
-                throw std::runtime_error(
-                    "The bundled cmu_us_kal16 voice could not be initialized.");
-            }
-            rms_voice_ = register_cmu_us_rms(nullptr);
-            if (!rms_voice_) {
-                throw std::runtime_error(
-                    "The bundled cmu_us_rms voice could not be initialized.");
-            }
-            slt_voice_ = register_cmu_us_slt(nullptr);
-            if (!slt_voice_) {
-                throw std::runtime_error(
-                    "The bundled cmu_us_slt voice could not be initialized.");
-            }
-
-            const int kal16_rate = feat_int(kal16_voice_->features, "sample_rate");
-            const int rms_rate = feat_int(rms_voice_->features, "sample_rate");
-            const int slt_rate = feat_int(slt_voice_->features, "sample_rate");
-            if (kal16_rate <= 0 || rms_rate <= 0 || slt_rate <= 0) {
-                throw std::runtime_error(
-                    "A bundled voice reported an invalid sample rate.");
-            }
-            if (kal16_rate != rms_rate || kal16_rate != slt_rate) {
-                throw std::runtime_error(
-                    "Bundled voice sample rates do not match.");
-            }
-            sample_rate_ = kal16_rate;
-
-            install_prosody_hooks();
-        } catch (...) {
-            unregister_voices();
-            throw;
+        // Discard references to omitted registration functions at compile time.
+        if constexpr (has_voice_model("kal")) {
+            diphone_voice_ = load_voice(register_cmu_us_kal, unregister_cmu_us_kal);
+            install_prosody_hooks(diphone_voice_.get(), true);
+        } else if constexpr (has_voice_model("kal16")) {
+            diphone_voice_ = load_voice(register_cmu_us_kal16, unregister_cmu_us_kal16);
+            install_prosody_hooks(diphone_voice_.get(), true);
+        }
+        if constexpr (has_voice_model("rms")) {
+            rms_voice_ = load_voice(register_cmu_us_rms, unregister_cmu_us_rms);
+            install_prosody_hooks(rms_voice_.get(), false);
+        }
+        if constexpr (has_voice_model("slt")) {
+            slt_voice_ = load_voice(register_cmu_us_slt, unregister_cmu_us_slt);
+            install_prosody_hooks(slt_voice_.get(), false);
         }
     }
-
-    ~FliteEngine() override { unregister_voices(); }
 
     int sample_rate() const override { return sample_rate_; }
 
@@ -544,7 +525,13 @@ public:
             delete_wave(wave);
 
             if (!segment.samples.empty()) {
-                shape_speech_audio(segment, settings, normalized.boundary);
+                if (shape_audio_) {
+                    shape_speech_audio(segment, settings, normalized.boundary);
+                }
+                if (combined.samples.empty()) {
+                    combined = std::move(segment);
+                    continue;
+                }
                 combined.sample_rate = segment.sample_rate;
                 combined.channels = segment.channels;
                 combined.samples.insert(combined.samples.end(),
@@ -556,66 +543,64 @@ public:
     }
 
 private:
-    void install_prosody_hooks() {
-        auto wrap_postlex = [](cst_voice* v) {
-            const cst_val* existing = feat_val(v->features, "postlex_func");
-            if (existing) {
-                const cst_uttfunc fn = val_uttfunc(existing);
-                if (fn != &trv_postlex_hook) {
-                    g_original_postlex = fn;
-                }
+    using Voice = std::unique_ptr<cst_voice, void (*)(cst_voice*)>;
+
+    Voice load_voice(cst_voice* (*load)(const char*), void (*release)(cst_voice*)) {
+        Voice voice(load(nullptr), release);
+        if (!voice) {
+            throw std::runtime_error("A bundled voice could not be initialized.");
+        }
+        const int rate = feat_int(voice->features, "sample_rate");
+        if (rate <= 0) {
+            throw std::runtime_error("A bundled voice reported an invalid sample rate.");
+        }
+        if (sample_rate_ != 0 && sample_rate_ != rate) {
+            throw std::runtime_error("Bundled voice sample rates do not match.");
+        }
+        sample_rate_ = rate;
+        return voice;
+    }
+
+    static void install_prosody_hooks(cst_voice* voice, bool diphone) {
+        if (const cst_val* existing = feat_val(voice->features, "postlex_func")) {
+            const cst_uttfunc fn = val_uttfunc(existing);
+            if (fn != &trv_postlex_hook) {
+                g_original_postlex = fn;
             }
-            feat_set(v->features, "postlex_func", uttfunc_val(&trv_postlex_hook));
-        };
+        }
+        feat_set(voice->features, "postlex_func", uttfunc_val(&trv_postlex_hook));
 
-        wrap_postlex(kal16_voice_);
-        wrap_postlex(rms_voice_);
-        wrap_postlex(slt_voice_);
-
-        if (const cst_val* f0_val = feat_val(kal16_voice_->features, "f0_model_func")) {
+        if (!diphone) {
+            feat_set(voice->features, "cg_post_f0_hook_func", uttfunc_val(&trv_cg_post_f0_hook));
+            return;
+        }
+        if (const cst_val* f0_val = feat_val(voice->features, "f0_model_func")) {
             const cst_uttfunc fn = val_uttfunc(f0_val);
             if (fn != &trv_diphone_f0_hook) {
                 g_original_diphone_f0 = fn;
             }
         }
-        feat_set(kal16_voice_->features, "f0_model_func", uttfunc_val(&trv_diphone_f0_hook));
-
-        feat_set(rms_voice_->features, "cg_post_f0_hook_func", uttfunc_val(&trv_cg_post_f0_hook));
-        feat_set(slt_voice_->features, "cg_post_f0_hook_func", uttfunc_val(&trv_cg_post_f0_hook));
+        feat_set(voice->features, "f0_model_func", uttfunc_val(&trv_diphone_f0_hook));
     }
 
     cst_voice* voice_for(const std::string& model) const {
-        if (model == "slt") return slt_voice_;
-        if (model == "rms") return rms_voice_;
-        if (model == "kal16") return kal16_voice_;
-        throw std::runtime_error("Unknown voice model: " + model + ".");
+        if (model == "slt" && slt_voice_) return slt_voice_.get();
+        if (model == "rms" && rms_voice_) return rms_voice_.get();
+        if (has_voice_model(model) && diphone_voice_) return diphone_voice_.get();
+        throw std::runtime_error("Unavailable voice model: " + model + ".");
     }
 
-    void unregister_voices() {
-        if (slt_voice_) {
-            unregister_cmu_us_slt(slt_voice_);
-            slt_voice_ = nullptr;
-        }
-        if (rms_voice_) {
-            unregister_cmu_us_rms(rms_voice_);
-            rms_voice_ = nullptr;
-        }
-        if (kal16_voice_) {
-            unregister_cmu_us_kal16(kal16_voice_);
-            kal16_voice_ = nullptr;
-        }
-    }
-
-    cst_voice* kal16_voice_ = nullptr;
-    cst_voice* rms_voice_ = nullptr;
-    cst_voice* slt_voice_ = nullptr;
+    Voice diphone_voice_{nullptr, nullptr};
+    Voice rms_voice_{nullptr, nullptr};
+    Voice slt_voice_{nullptr, nullptr};
+    bool shape_audio_;
     int sample_rate_ = 0;
 };
 
 }  // namespace
 
-std::unique_ptr<SpeechEngine> make_flite_engine() {
-    return std::make_unique<FliteEngine>();
+std::unique_ptr<SpeechEngine> make_flite_engine(bool shape_audio) {
+    return std::make_unique<FliteEngine>(shape_audio);
 }
 
 }  // namespace trv
