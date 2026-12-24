@@ -14,6 +14,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: make VOICE=${{ matrix.voice }} all test bench
+      - name: Test the narration helper
+        run: python3 tests/test_narrate.py
       - name: Check synthesis and WAV export
         shell: bash
         run: |
