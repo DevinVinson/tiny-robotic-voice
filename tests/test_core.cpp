@@ -8,13 +8,14 @@
 #include <iostream>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
 
 int failures = 0;
 
-void expect(bool condition, const char* message) {
+void expect(bool condition, const std::string& message) {
     if (!condition) {
         std::cerr << "FAIL: " << message << '\n';
         ++failures;
@@ -218,6 +219,27 @@ void test_text_normalizer_and_dsp() {
            "normalizer expands e.g.");
     expect(markdown.boundary == trv::BoundaryTone::Declarative,
            "normalizer detects declarative boundary");
+
+    const std::pair<const char*, const char*> spoken[] = {
+        {"Call the API.", "Call the ay P I."},
+        {"The user ID.", "The user I D."},
+        {"Open the PR, then check the URLs.", "Open the P R, then check the U R L's."},
+        {"Two CLIs and three UUIDs.", "Two C L I's and three U U I D's."},
+        {"Set userID, user_id and apiKey.", "Set user I D, user I D and ay P I Key."},
+        {"PostgreSQL reads JSON from stdin.", "post gress reads jason from standard in."},
+        {"OpenAI and CI/CD.", "Open ay I and C I/CD."},
+        {"It took 40 ms, then 1.5ms, then 1 ms.",
+         "It took 40 milliseconds, then 1.5 milliseconds, then 1 millisecond."},
+        // Ordinary words, emphasis and lookalikes stay as written.
+        {"DO NOT delete IT. Tell US.", "DO NOT delete IT. Tell US."},
+        {"Ask Ms Smith about her ideas, rapid tests and items.",
+         "Ask Ms Smith about her ideas, rapid tests and items."},
+        {"I'd paid the guide.", "I'd paid the guide."},
+    };
+    for (const auto& [raw, want] : spoken) {
+        const auto got = trv::normalize_for_speech(raw).text;
+        expect(got == want, std::string("normalizer says \"") + raw + "\" as \"" + got + "\"");
+    }
 
     const auto yes_no = trv::normalize_for_speech("Should I run the test suite now?");
     expect(yes_no.boundary == trv::BoundaryTone::Question &&

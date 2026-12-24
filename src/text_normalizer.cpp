@@ -303,6 +303,75 @@ std::string replace_utf8_and_markdown(const std::string& raw) {
     return out;
 }
 
+struct SpokenWord {
+    std::string_view word;  // lowercase
+    std::string_view spoken;
+};
+
+// Developer words Flite misreads: "API" as "oppy", "PR" as "Puerto Rico", "ID." as "Idaho".
+// Only listed words change, so emphasis such as "DO NOT" is never spelled out. "IT" and "US"
+// are left out because they are also ordinary words. "ay" keeps the letter A from becoming "uh".
+constexpr SpokenWord kSpokenWords[] = {
+    // Spelled out
+    {"ai", "ay I"}, {"api", "ay P I"}, {"apis", "ay P I's"}, {"aws", "ay W S"},
+    {"ci", "C I"}, {"cli", "C L I"}, {"ec2", "E C 2"}, {"eof", "E O F"}, {"eta", "E T ay"},
+    {"iam", "I ay M"}, {"id", "I D"}, {"ide", "I D E"}, {"ids", "I D's"}, {"ip", "I P"},
+    {"orm", "O R M"}, {"os", "O S"}, {"pii", "P I I"}, {"pr", "P R"}, {"prs", "P R's"},
+    {"qa", "Q ay"}, {"seo", "S E O"}, {"sla", "S L ay"}, {"sre", "S R E"}, {"tui", "T U I"},
+    {"ui", "U I"}, {"url", "U R L"}, {"urls", "U R L's"}, {"uuid", "U U I D"}, {"ux", "U X"},
+    {"vscode", "V S Code"},
+    // Said as words
+    {"async", "ay sink"}, {"django", "jango"}, {"enum", "ee numb"}, {"env", "enve"},
+    {"gui", "gooey"}, {"jpeg", "jay peg"}, {"json", "jason"}, {"kubectl", "cube control"},
+    {"kubernetes", "koober netties"}, {"localhost", "local host"}, {"nginx", "engine X"},
+    {"numpy", "num pie"}, {"postgres", "post gress"}, {"postgresql", "post gress"},
+    {"pypi", "pie P I"}, {"pytest", "pie test"}, {"readme", "reed me"}, {"redis", "reddus"},
+    {"saas", "sass"}, {"schema", "skeema"}, {"schemas", "skeemas"}, {"sqlite", "S Q lite"},
+    {"src", "source"}, {"stderr", "standard error"}, {"stdin", "standard in"},
+    {"stdout", "standard out"}, {"tmp", "temp"}, {"vite", "veet"},
+};
+
+// Returns the spoken form of a whole word, or an empty string to leave it alone.
+std::string spoken_form(std::string_view word) {
+    const std::string lower = to_lower_ascii(word);
+    for (const auto& entry : kSpokenWords) {
+        if (entry.word == lower) return std::string(entry.spoken);
+    }
+    // "CLIs", "UUIDs": a capitalized abbreviation with a lowercase plural.
+    if (word.size() > 2 && word.back() == 's' && is_ascii_upper(word[word.size() - 2])) {
+        for (const auto& entry : kSpokenWords) {
+            if (entry.word == std::string_view(lower).substr(0, lower.size() - 1)) {
+                return std::string(entry.spoken) + "'s";
+            }
+        }
+    }
+    return {};
+}
+
+// "40 ms" and "40ms". Flite says "miz".
+std::string expand_milliseconds(const std::string& input, std::size_t start, std::size_t end) {
+    const std::string_view word(input.data() + start, end - start);
+    if (word.size() < 2 || word.substr(word.size() - 2) != "ms") return {};
+    std::string digits(word.substr(0, word.size() - 2));
+    if (digits.empty()) {
+        std::size_t number_end = start;
+        while (number_end > 0 && input[number_end - 1] == ' ') --number_end;
+        std::size_t number_start = number_end;
+        while (number_start > 0 && std::isdigit(static_cast<unsigned char>(input[number_start - 1]))) {
+            --number_start;
+        }
+        if (number_start == number_end) return {};
+        const bool one = number_end - number_start == 1 && input[number_start] == '1' &&
+                         (number_start == 0 || input[number_start - 1] == ' ');
+        return one ? "millisecond" : "milliseconds";
+    }
+    for (char c : digits) {
+        if (!std::isdigit(static_cast<unsigned char>(c))) return {};
+    }
+    const bool one = digits == "1" && (start == 0 || input[start - 1] == ' ');
+    return digits + (one ? " millisecond" : " milliseconds");
+}
+
 std::string expand_identifiers_and_abbreviations(const std::string& input) {
     std::string out;
     out.reserve(input.size() + 16);
@@ -331,8 +400,33 @@ std::string expand_identifiers_and_abbreviations(const std::string& input) {
 
         const char c = input[i];
         // Split camelCase boundaries (e.g., "streamingRuntime" -> "streaming Runtime").
-        if (i > 0 && is_ascii_lower(input[i - 1]) && is_ascii_upper(c)) {
+        const bool camel = i > 0 && is_ascii_lower(input[i - 1]) && is_ascii_upper(c);
+        if (camel) {
             out.push_back(' ');
+        }
+        if (is_ascii_alnum(c) && (camel || word_boundary_before(input, i))) {
+            std::size_t word_end = i + 1;
+            while (word_end < input.size() && is_ascii_alnum(input[word_end])) ++word_end;
+            // Try the whole word first ("PostgreSQL"), then its first camelCase part ("apiKey").
+            std::size_t part_end = i + 1;
+            while (part_end < word_end &&
+                   !(is_ascii_lower(input[part_end - 1]) && is_ascii_upper(input[part_end]))) {
+                ++part_end;
+            }
+            std::string spoken = expand_milliseconds(input, i, word_end);
+            std::size_t spoken_end = word_end;
+            if (spoken.empty()) spoken = spoken_form({input.data() + i, word_end - i});
+            if (spoken.empty() && part_end != word_end) {
+                spoken = spoken_form({input.data() + i, part_end - i});
+                spoken_end = part_end;
+            }
+            if (!spoken.empty()) {
+                out += spoken;
+                i = spoken_end;
+                // The next camelCase part needs its own space when the case change is hidden.
+                if (i < word_end && !is_ascii_lower(input[i - 1])) out.push_back(' ');
+                continue;
+            }
         }
         // Make spaced hyphens act as brief pauses instead of swallowed dashes.
         if (c == '-' && i > 0 && i + 1 < input.size() &&

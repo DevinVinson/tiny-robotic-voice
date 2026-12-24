@@ -6,7 +6,7 @@ Local streaming text-to-speech for AI agents.
 - Runs locally with no API key, cloud speech, or network access
 - Bundles Flite's `cmu_us_slt` and `cmu_us_rms` ClusterGen voices plus `cmu_us_kal16` diphone
 - Adds prosody contour shaping (natural declination, rising questions, clause continuations, and word-rhythm pacing) and lightweight EQ/tone DSP
-- Cleans common AI agent text (smart quotes, markdown emphasis, `snake_case`, `camelCase`, arrows, and abbreviations) before synthesis
+- Cleans common AI agent text (smart quotes, markdown emphasis, `snake_case`, `camelCase`, arrows, and abbreviations) and says developer terms such as API, PR, JSON, and `stdin` correctly before synthesis
 - Interrupts obsolete speech cleanly without restarting the process
 - Keeps text and audio memory bounded
 
