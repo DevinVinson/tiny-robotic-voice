@@ -8,7 +8,10 @@ FAKE = """#!%s
 import json, sys, threading, time
 def emit(**e): print(json.dumps(e), flush=True)
 def log(t): open("log", "a").write(t + "\\n")
-log("launch"); emit(type="ready"); live = None
+import os
+log("launch")
+if os.path.exists("hang"): time.sleep(60)
+print("not json"); emit(type="ready"); live = None; lost = False; text = ""
 def end(s, seconds):
     global live
     time.sleep(seconds)
@@ -21,7 +24,14 @@ for line in sys.stdin:
         elif model == "nope": emit(type="error", code="invalid_voice_settings", message="Voice model unavailable.")
         else: live = s; emit(type="session_started", session=s, voice={"model": model})
     elif m["type"] == "append" and live == s:
-        text = m["text"]; log("say " + text)
+        text = m["text"]
+        if text == "refuse":  # as for backpressure: the session stays open
+            emit(type="error", session=s, code="backpressure", recoverable=True, message="Refused."); continue
+        lost = lost or text == "device"
+        if lost:
+            live = None
+            emit(type="error", session=s, code="audio_unavailable", recoverable=False, message="Device lost."); continue
+        log("say " + text)
         if text == "crash": sys.exit(1)
         emit(type="accepted", session=s); emit(type="speaking", session=s)
     elif m["type"] == "finish" and live == s:
@@ -108,6 +118,68 @@ class Narrate(unittest.TestCase):
         (self.root / ".trv.json").write_text("{}")
         self.assertEqual(self.run_helper("say", "two")[0], 0)
         self.assertEqual(self.log().count("launch"), 2)
+        os.utime(self.trv, (1, 1))
+        self.assertEqual(self.run_helper("say", "three")[0], 0)
+        self.assertEqual(self.log().count("launch"), 3)
+
+    def test_waiting_lines_play_in_order(self):
+        jobs = [self.start("say", "long one")]
+        self.wait_for("say long one")
+        for i in range(4):
+            jobs.append(self.start("say", f"waiting {i}"))
+            time.sleep(0.5)
+        for job in jobs:
+            job.communicate(timeout=20)
+        self.assertEqual([line for line in self.log() if "waiting" in line], [f"say waiting {i}" for i in range(4)])
+
+    def test_stop_drops_waiting_lines_without_reopening(self):
+        jobs = [self.start("say", "long one")]
+        self.wait_for("say long one")
+        jobs += [self.start("say", f"waiting {i}") for i in range(5)]
+        time.sleep(1)
+        self.assertEqual(self.run_helper("stop")[0], 0)
+        for job in jobs:
+            out, error = job.communicate(timeout=20)
+            self.assertTrue(out.startswith("interrupted"), (out, error))
+        self.assertEqual(self.log(), ["launch", "say long one", "cut", "exit"])
+
+    def test_a_stuck_trv_is_reported_and_replaced(self):
+        self.env["TRV_NARRATE_STUCK"] = "0.5"
+        (self.root / "hang").touch()
+        self.assertIn("did not get ready", self.run_helper("say", "one")[2])
+        (self.root / "hang").unlink()
+        self.assertEqual(self.run_helper("say", "two")[:2], (0, "finished (slt)"))
+
+    def test_a_failed_line_does_not_affect_the_next(self):
+        jobs = [self.start("say", "refuse") for _ in range(3)] + [self.start("say", "fine") for _ in range(3)]
+        errors = [job.communicate(timeout=20)[1] for job in jobs]
+        self.assertEqual(errors, ["narrate: Refused.\n"] * 3 + [""] * 3)
+
+    def test_a_lost_audio_device_reopens_the_stream(self):
+        self.assertIn("Device lost", self.run_helper("say", "device")[2])
+        self.assertEqual(self.run_helper("say", "back")[0], 0)
+        self.assertEqual(self.log().count("launch"), 2)
+
+    def test_a_cancelled_command_does_not_speak_later(self):
+        first = self.start("say", "long one")
+        self.wait_for("say long one")
+        second = self.start("say", "stale")
+        time.sleep(0.7)
+        second.kill()
+        second.communicate()
+        first.communicate(timeout=20)
+        self.assertEqual(self.run_helper("say", "next")[0], 0)
+        self.assertNotIn("say stale", self.log())
+
+    def test_unusable_text_is_refused(self):
+        self.assertIn("64 KiB", self.run_helper("say", "a" * 70000)[2])
+        self.assertIn("UTF-8", self.run_helper("say", b"\xff")[2])
+
+    def test_a_long_temporary_path_still_works(self):
+        long = self.root / ("x" * 90)
+        long.mkdir()
+        self.env["TMPDIR"] = str(long)
+        self.assertEqual(self.run_helper("say", "one")[0], 0)
 
     def test_idle_stream_closes_itself(self):
         self.env["TRV_NARRATE_IDLE"] = "0.3"

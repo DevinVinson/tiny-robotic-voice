@@ -24,9 +24,9 @@ The first call opens one TRV stream in the background and later calls reuse it, 
 
 - `--no-wait` returns once the line starts playing. Use it to keep working while you talk.
 - `--now` cuts off the current line and drops waiting ones. Use it when what you were saying is out of date.
-- `narrate.py stop` ends the stream. Run it when the narration is over. It also closes after ten idle minutes.
+- `narrate.py stop` ends the stream. It cuts off a line that is still playing, so let the last one finish. The stream also closes after ten idle minutes.
 
-It needs Python 3.10 or later. Without that, use `./build/trv say "<message>"`, which reloads the voice for every line.
+It needs Python 3.9 or later. Without that, use `./build/trv say "<message>"`, which reloads the voice for every line.
 
 ## Choosing a voice
 
