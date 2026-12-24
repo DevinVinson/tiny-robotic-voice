@@ -15,9 +15,10 @@ from pathlib import Path
 IDLE_SECONDS = float(os.environ.get("TRV_NARRATE_IDLE", 600))
 # How long TRV may take to get ready, or to begin a line, before it counts as stuck.
 STUCK_SECONDS = float(os.environ.get("TRV_NARRATE_STUCK", 30))
+START_SECONDS = 15
 MAXIMUM_TEXT_BYTES = 64 * 1024  # TRV's own limit
 MAXIMUM_SOCKET_PATH = 100       # macOS allows 104 bytes
-VERSION = "2"  # raise when commands and the background process would misunderstand each other
+VERSION = "3"  # raise when commands and the background process would misunderstand each other
 
 
 def find_trv():
@@ -43,7 +44,8 @@ class Stream:
     """One `trv stream` process and the state of its sessions."""
 
     def __init__(self, trv):
-        self.process = subprocess.Popen([trv, "stream"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.process = subprocess.Popen([trv, "stream"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        encoding="utf-8", errors="replace")
         self.changed = threading.Condition()
         self.writing = threading.Lock()
         self.sessions = {}
@@ -103,8 +105,15 @@ class Stream:
 
     def send(self, **message):
         with self.writing, contextlib.suppress(OSError, ValueError):  # the reader reports an exit
-            self.process.stdin.write(json.dumps(message) + "\n")
-            self.process.stdin.flush()
+            # A TRV that stops reading would block this write, and everyone behind it, for good.
+            watchdog = threading.Timer(min(5, STUCK_SECONDS), self.process.kill)
+            watchdog.daemon = True
+            watchdog.start()
+            try:
+                self.process.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
+                self.process.stdin.flush()
+            finally:
+                watchdog.cancel()
 
     def close(self):
         if self.broken:
@@ -121,8 +130,8 @@ class Stream:
 
 
 class Server:
-    def __init__(self, trv):
-        self.trv, self.stream, self.seen = trv, None, None
+    def __init__(self, trv, listener):
+        self.trv, self.listener, self.stream, self.seen = trv, listener, None, None
         self.state = threading.Condition()  # guards the fields below
         self.current, self.count, self.cutoff = None, 0, 0
         self.queue = []  # line numbers in order of arrival; the first one has the turn
@@ -146,6 +155,8 @@ class Server:
 
     def say(self, request, reply, abandoned):
         with self.state:
+            if self.stopping:
+                return reply(result="closing")  # the command asks a new background process instead
             self.count += 1
             number = self.count
             self.queue.append(number)
@@ -247,41 +258,45 @@ class Server:
             except Exception as error:  # report it to the caller, and keep serving
                 reply(result="error", problem=str(error) or type(error).__name__)
 
-    def stop(self):
+    def retire(self):
+        """Stops taking lines. The socket goes first, so that new commands start a new process."""
         with self.state:
-            self.stopping = True
-            self.cut_off()
-        deadline = time.monotonic() + 3
-        while self.queue and time.monotonic() < deadline:  # let their callers hear back
-            time.sleep(0.01)
-        if self.stream:
-            self.stream.broken = self.stream.broken or not self.stream.ready
-            self.stream.close()
+            if not self.stopping:
+                self.stopping = True
+                os.unlink(self.listener.getsockname())
+                self.cut_off()
 
-    def run(self, listener):
-        listener.settimeout(min(0.2, IDLE_SECONDS))
-        while not self.stopping:
+    def stop(self):
+        self.retire()
+        with self.state:  # let the callers of dropped lines hear back
+            settled = self.state.wait_for(lambda: not self.queue, 3)
+        if not settled and self.stream:
+            self.stream.process.kill()
+
+    def run(self):
+        self.listener.settimeout(min(0.2, IDLE_SECONDS))
+        callers = []
+        while True:
             try:
-                connection, _ = listener.accept()
+                connection, _ = self.listener.accept()
             except socket.timeout:  # TimeoutError only since Python 3.10
+                if self.stopping:
+                    break  # everyone who connected before the socket went has been taken
                 with self.state:
                     idle = not self.queue and time.monotonic() - self.last_used > IDLE_SECONDS
                 if idle:
-                    break
+                    self.retire()
                 continue
             with self.state:
                 self.last_used = time.monotonic()
-            thread = threading.Thread(target=self.handle, args=(connection,), daemon=True)
-            thread.start()
-        # Unlink first, so that new commands start a new background process.
-        os.unlink(listener.getsockname())
-        listener.close()
-        if not self.stopping:
-            self.stop()
-        else:
-            for thread in threading.enumerate():
-                if thread.name != "MainThread":
-                    thread.join(10)
+            callers = [caller for caller in callers if caller.is_alive()]
+            callers.append(threading.Thread(target=self.handle, args=(connection,), daemon=True))
+            callers[-1].start()
+        self.listener.close()
+        for caller in callers:
+            caller.join(10)
+        if self.stream:
+            self.stream.close()
 
 
 def connect(path):
@@ -295,12 +310,24 @@ def connect(path):
 
 
 def serve(path, trv):
+    # Held until this process ends. Only its holder may create or remove the socket, so a new
+    # process waits for the last one to finish speaking and closing.
+    owner = open(Path(path).with_suffix(".owner"), "w")
+    deadline = time.monotonic() + START_SECONDS
+    while True:
+        try:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() > deadline:
+                return  # the other process is alive after all
+            time.sleep(0.02)
     listener = socket.socket(socket.AF_UNIX)
     with contextlib.suppress(FileNotFoundError):
-        os.unlink(path)  # left by a server that was killed; the caller holds the start lock
+        os.unlink(path)  # left by a process that was killed
     listener.bind(path)
-    listener.listen(16)
-    Server(trv).run(listener)
+    listener.listen(128)
+    Server(trv, listener).run()
 
 
 def open_client(path, trv):
@@ -315,12 +342,20 @@ def open_client(path, trv):
         with open(path.with_suffix(".log"), "w") as log:
             subprocess.Popen([sys.executable, os.path.abspath(__file__), "_serve", str(path), trv],
                              stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-        for _ in range(200):
+        for _ in range(int(START_SECONDS / 0.025)):
             client = connect(path)
             if client:
                 return client
             time.sleep(0.025)
     sys.exit(f"narrate: the background stream did not start. See {path.with_suffix('.log')}")
+
+
+def ask(client, request):
+    data = b""
+    with client, contextlib.suppress(ConnectionError):
+        client.sendall(json.dumps(request).encode() + b"\n")
+        data = b"".join(iter(lambda: client.recv(65536), b""))
+    return json.loads(data) if data else {"result": "error", "problem": "The background stream closed."}
 
 
 def main():
@@ -349,19 +384,15 @@ def main():
     key = hashlib.sha256(f"{VERSION}\n{Path.cwd().resolve()}\n{trv}".encode()).hexdigest()[:12]
     path = private_folder() / f"{key}.sock"
     if options.command == "stop":
-        client, request = connect(path), {"command": "stop"}
-        if not client:
-            return
-    else:
-        client = open_client(path, trv)
-        request = {"command": "say", "text": options.text, "model": options.model,
-                   "wait": not options.no_wait, "now": options.now}
-    with client:
-        client.sendall(json.dumps(request).encode() + b"\n")
-        data = b"".join(iter(lambda: client.recv(65536), b""))
-    if options.command == "stop":
+        client = connect(path)
+        if client:
+            ask(client, {"command": "stop"})
         return
-    answer = json.loads(data) if data else {"result": "error", "problem": "The background stream closed."}
+    request = {"command": "say", "text": options.text, "model": options.model,
+               "wait": not options.no_wait, "now": options.now}
+    answer = {"result": "closing"}
+    while answer["result"] == "closing":  # it was stopping, and has not spoken this line
+        answer = ask(open_client(path, trv), request)
     if answer["result"] == "error":
         sys.exit("narrate: " + answer["problem"])
     print(answer["result"] + (f" ({answer['model']})" if answer.get("model") else ""))

@@ -11,7 +11,9 @@ def log(t): open("log", "a").write(t + "\\n")
 import os
 log("launch")
 if os.path.exists("hang"): time.sleep(60)
-print("not json"); emit(type="ready"); live = None; lost = False; text = ""
+print("not json"); emit(type="ready")
+if os.path.exists("deaf"): time.sleep(60)
+live = None; lost = False; text = ""
 def end(s, seconds):
     global live
     time.sleep(seconds)
@@ -31,7 +33,7 @@ for line in sys.stdin:
         if lost:
             live = None
             emit(type="error", session=s, code="audio_unavailable", recoverable=False, message="Device lost."); continue
-        log("say " + text)
+        log("say " + text[:40])
         if text == "crash": sys.exit(1)
         emit(type="accepted", session=s); emit(type="speaking", session=s)
     elif m["type"] == "finish" and live == s:
@@ -122,6 +124,27 @@ class Narrate(unittest.TestCase):
         self.assertEqual(self.run_helper("say", "three")[0], 0)
         self.assertEqual(self.log().count("launch"), 3)
 
+    def test_a_line_right_after_stop_is_spoken(self):
+        for i in range(8):
+            self.assertEqual(self.run_helper("say", f"before {i}")[1], "finished (slt)")
+            self.assertEqual(self.run_helper("stop")[0], 0)
+            self.assertEqual(self.run_helper("say", f"after {i}")[:2], (0, "finished (slt)"))
+
+    def test_a_trv_that_stops_reading_does_not_block_everyone(self):
+        self.env["TRV_NARRATE_STUCK"] = "2"
+        (self.root / "deaf").touch()
+        started = time.time()
+        self.assertEqual(self.run_helper("say", "\u00e9" * 32000)[0], 1)
+        (self.root / "deaf").unlink()
+        self.assertEqual(self.run_helper("say", "two")[0], 0)
+        self.assertLess(time.time() - started, 12)
+
+    def test_a_burst_of_first_calls_shares_one_stream(self):
+        jobs = [self.start("say", str(i)) for i in range(40)]
+        for job in jobs:
+            self.assertEqual(job.communicate(timeout=60), ("finished (slt)\n", ""))
+        self.assertEqual(self.log().count("launch"), 1)
+
     def test_waiting_lines_play_in_order(self):
         jobs = [self.start("say", "long one")]
         self.wait_for("say long one")
@@ -141,6 +164,7 @@ class Narrate(unittest.TestCase):
         for job in jobs:
             out, error = job.communicate(timeout=20)
             self.assertTrue(out.startswith("interrupted"), (out, error))
+        self.wait_for("exit")
         self.assertEqual(self.log(), ["launch", "say long one", "cut", "exit"])
 
     def test_a_stuck_trv_is_reported_and_replaced(self):
