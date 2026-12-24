@@ -1,0 +1,8 @@
+pico session_ms 485
+pico peak_kib 128064
+nano4 session_ms 704
+nano4 peak_kib 132804
+nano session_ms 512
+nano peak_kib 299828
+kokoro session_ms 921
+kokoro peak_kib 359472

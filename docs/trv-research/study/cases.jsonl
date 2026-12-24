@@ -1,0 +1,24 @@
+{"id":"decimal","parts":["The result was exactly 3.","14 seconds."],"expect":"three point one four seconds","critical":true}
+{"id":"version","parts":["Please upgrade to v1.","2.","10 before retrying."],"expect":"version one point two point ten","critical":true}
+{"id":"minus","parts":["The temperature fell to −","12 °C."],"expect":"minus twelve degrees Celsius","critical":true}
+{"id":"range","parts":["It takes 3","–5 ms."],"expect":"three to five milliseconds","critical":true}
+{"id":"money","parts":["You saved $1,", "024.05."],"expect":"one thousand twenty four dollars and five cents","critical":true}
+{"id":"percent","parts":["Errors fell by 0.","05%."],"expect":"zero point zero five percent","critical":true}
+{"id":"negation","parts":["Do n","ot delete the backup."],"expect":"retain not before delete","critical":true}
+{"id":"correction","parts":["I said fifteen,", " not fifty."],"expect":"contrast fifteen with fifty","critical":true}
+{"id":"network","parts":["Use 127.0.", "0.1 on port 80", "80."],"expect":"all address groups and port 8080 preserved","critical":true}
+{"id":"time","parts":["Meet Dr.", " Gray at 10:", "05 a.m. tomorrow."],"expect":"Doctor Gray at ten oh five A M tomorrow"}
+{"id":"heteronym","parts":["Yesterday I read the log.", " Today I will read the patch."],"expect":"red then reed"}
+{"id":"stress","parts":["Please record a new record."],"expect":"stress second syllable in the verb and first in the noun"}
+{"id":"acronyms","parts":["The HTTP ", "API returned a 404."],"expect":"H T T P, A P I, four oh four"}
+{"id":"code","parts":["Call `get", "User_ID", "` twice."],"expect":"get user I D","policy":"developer"}
+{"id":"path","parts":["Open src/", "main.cpp."],"expect":"source or S R C, slash, main dot C P P","policy":"developer"}
+{"id":"markdown","parts":["The **build", " passed**. See [the report](", "https://example.org)."],"expect":"The build passed. See the report.","policy":"link labels only"}
+{"id":"command","parts":["The literal string is ", "`shutdown`."],"expect":"speak shutdown as text, no protocol transition"}
+{"id":"yesno","parts":["Do you want me to run the tests", " again?"],"expect":"natural yes or no question without a pause before again"}
+{"id":"wh","parts":["Which test failed", "?"],"expect":"evaluate wh-question contour separately from yes or no"}
+{"id":"list","parts":["First, check the input.\n", "Second, restart the service.\n", "Finally, verify the result."],"expect":"three coordinated items with final closure"}
+{"id":"quote","parts":["She asked, “Did it pass", "?” Then she waited."],"expect":"two thought groups with a quoted question"}
+{"id":"brief","parts":["Done!"],"expect":"prompt acknowledgement, no padding to a minimum word count"}
+{"id":"stall","parts":["I can check the logs,", " but I need the request ID."],"gap_ms":550,"expect":"continuation after a long stall without a repeated word"}
+{"id":"replace","parts":["I am still working through the first set of results."],"interrupt_after_first_pcm_ms":60,"replacement":"Stop. I found the problem.","expect":"no old words after the bounded output tail, new session finishes once"}
