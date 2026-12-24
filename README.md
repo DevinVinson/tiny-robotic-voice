@@ -165,6 +165,17 @@ Examples:
 ./build/trv say --no-config "Use the built-in default for this one call."
 ```
 
+## Narration for agents
+
+The [`narrate-with-trv`](.agents/skills/narrate-with-trv/SKILL.md) skill lets a coding
+agent talk while it works. Its helper keeps one `trv stream` open between commands, so
+the voice loads once:
+
+```sh
+.agents/skills/narrate-with-trv/narrate.py say --model rms "I'll run the tests now."
+.agents/skills/narrate-with-trv/narrate.py stop
+```
+
 ## Interrupt and replace
 
 ```jsonl
@@ -228,6 +239,7 @@ network. With every neural voice installed, the second command speaks through th
 ```sh
 make test
 TRV_TEST_VOICES=1 build/tests/test_voices
+python3 tests/test_narrate.py   # the agent skill's helper, with a stand-in for TRV
 ```
 
 Then perform the speaker test:
